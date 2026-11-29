@@ -17,7 +17,7 @@ const UUID = '00000000-0000-4000-8000-000000000001';
 const PUBLIC = new Set([
   'GET /api/v1/health', 'POST /api/v1/auth/signup', 'POST /api/v1/auth/login', 'POST /api/v1/auth/forgot-password', 'POST /api/v1/auth/reset-password',
   'POST /api/v1/auth/accept-invitation', 'GET /api/v1/auth/invitation', 'GET /api/v1/auth/invitations/:token', 'POST /api/v1/auth/verify-email', 'POST /api/v1/auth/logout',
-  'POST /api/v1/webhooks/channel/:key', 'GET /api/v1/webhooks/meta', 'POST /api/v1/webhooks/meta',
+  'POST /api/v1/webhooks/channel/:key', 'GET /api/v1/webhooks/channel/:key', 'GET /api/v1/webhooks/meta', 'POST /api/v1/webhooks/meta',
   'GET /api/v1/widget/:key/config', 'POST /api/v1/widget/:key/session', 'POST /api/v1/widget/:key/messages', 'GET /api/v1/widget/:key/messages', 'GET /api/v1/widget/:key/files/:fileId',
   'GET /api/v1/widget.js', 'GET /widget.js',
 ]);

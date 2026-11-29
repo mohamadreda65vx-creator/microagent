@@ -121,10 +121,34 @@ export class FakeEvolution extends FakeServer {
 export class FakeGraph extends FakeServer {
   pages = [{ id: 'PAGE1', name: 'Shop Page', access_token: 'PAGE-TOKEN-1', instagram_business_account: { id: 'IG1', username: 'shop_ig' } }];
   sent = 0;
-  validTokens = new Set(['PAGE-TOKEN-1']);
+  validTokens = new Set(['PAGE-TOKEN-1', 'OWN-PAGE-TOKEN-abcdefghijklmnopqrstuvwxyz', 'OWN-PAGE2-TOKEN-abcdefghijklmnopqrstuvwxyz', 'EXPIRING-TOKEN-abcdefghijklmnopqrstuvwxyz']);
+  /** "Own app" mode: the customer's app (id 555555555) and its Page tokens. */
+  ownApp = { id: '555555555', secret: 'OWNSECRET1234567890abcdef' };
+  subscriptions: Array<{ appId: string; object: string; callback: string; verify: string }> = [];
+  ownTokens: Record<string, { app_id: string; type: string; is_valid: boolean; expires_at: number; scopes: string[]; profile_id: string }> = {
+    'OWN-PAGE-TOKEN-abcdefghijklmnopqrstuvwxyz': { app_id: '555555555', type: 'PAGE', is_valid: true, expires_at: 0, scopes: ['pages_messaging', 'pages_manage_metadata', 'pages_show_list', 'instagram_basic', 'instagram_manage_messages'], profile_id: 'OWNPAGE1' },
+    'OWN-PAGE2-TOKEN-abcdefghijklmnopqrstuvwxyz': { app_id: '555555555', type: 'PAGE', is_valid: true, expires_at: 0, scopes: ['pages_messaging', 'pages_manage_metadata'], profile_id: 'OWNPAGE2' },
+    'USER-TOKEN-abcdefghijklmnopqrstuvwxyz': { app_id: '555555555', type: 'USER', is_valid: true, expires_at: 0, scopes: ['pages_messaging'], profile_id: 'U1' },
+    'LIMITED-TOKEN-abcdefghijklmnopqrstuvwxyz': { app_id: '555555555', type: 'PAGE', is_valid: true, expires_at: 0, scopes: ['pages_show_list'], profile_id: 'OWNPAGE3' },
+    'OTHERAPP-TOKEN-abcdefghijklmnopqrstuvwxyz': { app_id: '999', type: 'PAGE', is_valid: true, expires_at: 0, scopes: ['pages_messaging', 'pages_manage_metadata'], profile_id: 'OWNPAGE4' },
+    'EXPIRING-TOKEN-abcdefghijklmnopqrstuvwxyz': { app_id: '555555555', type: 'PAGE', is_valid: true, expires_at: 4102444800, scopes: ['pages_messaging', 'pages_manage_metadata'], profile_id: 'OWNPAGE5' },
+  };
   route(c: Call) {
     const p = c.path.replace(/^\/v[\d.]+/, '');
     const bearer = String(c.headers.authorization ?? '').replace('Bearer ', '');
+    const appTok = `${this.ownApp.id}|${this.ownApp.secret}`;
+    if (p === '/debug_token') {
+      if (c.query.get('access_token') !== appTok) return { status: 400, body: { error: { message: 'Invalid OAuth access token signature.', code: 190 } } };
+      const d = this.ownTokens[c.query.get('input_token') ?? ''];
+      return d ? { status: 200, body: { data: d } } : { status: 400, body: { error: { message: 'Invalid token', code: 190 } } };
+    }
+    if (c.method === 'POST' && /^\/\d+\/subscriptions$/.test(p)) {
+      if (c.query.get('access_token') !== appTok) return { status: 400, body: { error: { message: 'Invalid OAuth access token signature.', code: 190 } } };
+      this.subscriptions.push({ appId: p.split('/')[1]!, object: c.query.get('object') ?? '', callback: c.query.get('callback_url') ?? '', verify: c.query.get('verify_token') ?? '' });
+      return { status: 200, body: { success: true } };
+    }
+    const own = p.match(/^\/(OWNPAGE\d)$/);
+    if (own && this.validTokens.has(bearer)) return { status: 200, body: { id: own[1], name: `Own ${own[1]}`, ...(own[1] === 'OWNPAGE1' ? { instagram_business_account: { id: 'OWNIG1', username: 'own_ig' } } : {}) } };
     if (p === '/oauth/access_token') {
       if (c.query.get('grant_type') === 'fb_exchange_token') return { status: 200, body: { access_token: 'LONG-USER-TOKEN' } };
       return c.query.get('code') === 'GOOD-CODE' ? { status: 200, body: { access_token: 'SHORT-USER-TOKEN' } } : { status: 400, body: { error: { message: 'Invalid verification code', code: 100 } } };

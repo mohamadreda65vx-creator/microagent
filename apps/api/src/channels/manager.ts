@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { randomUUID, timingSafeEqual } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { audit } from '../agent/employee.js';
 import { runTurn } from '../agent/runtime.js';
@@ -80,9 +80,10 @@ export class ChannelManager {
 
   // ───────────────────────── channels ─────────────────────────
 
-  webhookUrl(ch: Pick<ChannelRecord, 'type' | 'publicKey'>): string {
+  webhookUrl(ch: Pick<ChannelRecord, 'type' | 'publicKey'> & { config?: Record<string, unknown> }): string {
     const base = `${this.app.config.appUrl}/api/v1/webhooks`;
-    return ch.type === 'messenger' || ch.type === 'instagram' ? `${base}/meta` : `${base}/channel/${ch.publicKey}`;
+    const shared = (ch.type === 'messenger' || ch.type === 'instagram') && ch.config?.mode !== 'own_app';
+    return shared ? `${base}/meta` : `${base}/channel/${ch.publicKey}`;
   }
 
   context(ch: ChannelRecord, creds?: Record<string, string>): ConnectorContext {
@@ -125,8 +126,15 @@ export class ChannelManager {
     const ch = await this.tx(tenantId, (c) => this.load(c, channelId));
     const connector = this.connectorOf(ch);
     if (!connector.available) throw new AppError(409, 'channel_unavailable', connector.unavailableReason ?? 'Not available');
-    if (ch.type === 'messenger' || ch.type === 'instagram') throw new AppError(400, 'use_oauth', 'Connect Messenger and Instagram with the “Connect with Facebook” button.');
+    const own = (ch.type === 'messenger' || ch.type === 'instagram') && !!input.appId;
+    if ((ch.type === 'messenger' || ch.type === 'instagram') && !own) throw new AppError(400, 'use_oauth', 'Connect Messenger and Instagram with the “Connect with Facebook” button, or enter your own Meta app details.');
+    if (own) {
+      if (!this.registry.vault.configured) throw new AppError(503, 'vault_not_configured', 'CHANNEL_SECRET_KEY is not configured on the server.');
+      if (!this.app.config.appUrl.startsWith('https://')) throw new AppError(400, 'https_required', 'Meta needs a public https:// address for the webhook.');
+      input = { ...input, verifyToken: this.ownAppVerifyToken(ch.publicKey) };
+    }
     const ctx = this.context(ch, {});
+    if (own) ctx.webhookUrl = `${this.app.config.appUrl}/api/v1/webhooks/channel/${ch.publicKey}`;
     try {
       if (connector.identify) {
         const ident = await connector.identify(input, ctx);
@@ -143,6 +151,22 @@ export class ChannelManager {
       await this.recordError(tenantId, ch.id, e);
       throw this.asApp(e);
     }
+  }
+
+  /** Per-channel webhook verify token, derived (not stored) so Meta can verify the URL before credentials are saved. */
+  ownAppVerifyToken(publicKey: string): string {
+    return this.registry.vault.sign('meta-own-app-verify', publicKey).slice(0, 32);
+  }
+
+  /** GET handshake from Meta for an own-app channel. Returns the challenge to echo, or null. */
+  async verifyOwnAppChallenge(publicKey: string, q: Record<string, string | undefined>): Promise<string | null> {
+    if (q['hub.mode'] !== 'subscribe' || !q['hub.challenge'] || !q['hub.verify_token'] || !this.registry.vault.configured) return null;
+    const { rows } = await this.app.pools.app.query('SELECT * FROM channel_resolve($1)', [publicKey]);
+    const r = rows[0];
+    if (!r || (r.type !== 'messenger' && r.type !== 'instagram')) return null;
+    const expected = Buffer.from(this.ownAppVerifyToken(publicKey));
+    const given = Buffer.from(q['hub.verify_token']);
+    return expected.length === given.length && timingSafeEqual(expected, given) ? q['hub.challenge'] : null;
   }
 
   private async assertAccountFree(type: ChannelType, externalId: string, selfId: string) {
@@ -257,10 +281,14 @@ export class ChannelManager {
   async handleWebhook(publicKey: string, req: WebhookRequest): Promise<{ status: number; body: unknown }> {
     const { rows } = await this.app.pools.app.query('SELECT * FROM channel_resolve($1)', [publicKey]);
     const r = rows[0];
-    if (!r || r.type === 'website' || r.type === 'messenger' || r.type === 'instagram') return { status: 404, body: { error: { code: 'not_found', message: 'Unknown channel' } } };
+    if (!r || r.type === 'website') return { status: 404, body: { error: { code: 'not_found', message: 'Unknown channel' } } };
     if (r.tenant_status !== 'active') return { status: 200, body: { ok: true, ignored: 'tenant_suspended' } };
     const tenantId = r.tenant_id as string;
     const ch = await this.tx(tenantId, (c) => this.load(c, r.channel_id));
+    if (r.type === 'messenger' || r.type === 'instagram') {
+      if (ch.config.mode !== 'own_app' || ch.status === 'disconnected' || !ch.credentialsEnc) return { status: 404, body: { error: { code: 'not_found', message: 'Unknown channel' } } };
+      return this.handleOwnAppWebhook(ch, req);
+    }
     const connector = this.connectorOf(ch);
     let events: WebhookEvent[];
     try {
@@ -273,6 +301,43 @@ export class ChannelManager {
     }
     const summary = await this.ingest(tenantId, ch, events);
     return { status: 200, body: { ok: true, ...summary } };
+  }
+
+  /**
+   * Own-app Meta channel: the customer's app calls this channel's URL for ALL pages of that app. We verify the signature with that app's
+   * secret, then route each entry to the matching channel of the SAME company that uses the SAME app id (never across companies).
+   */
+  private async handleOwnAppWebhook(keyCh: ChannelRecord, req: WebhookRequest): Promise<{ status: number; body: unknown }> {
+    const keyCreds = this.registry.vault.decrypt(keyCh.credentialsEnc);
+    const sig = req.headers['x-hub-signature-256'];
+    if (!keyCreds.appSecret || !this.registry.meta.verifySignatureWith(keyCreds.appSecret, req.rawBody, Array.isArray(sig) ? sig[0] : sig)) {
+      await this.logEvent(keyCh.tenantId, keyCh.id, 'webhook', 'rejected', 'invalid signature');
+      return { status: 401, body: { error: { code: 'invalid_signature', message: 'Not authorized' } } };
+    }
+    const body = req.body as { object?: string; entry?: Array<{ id?: string }> } | undefined;
+    const type: ChannelType | null = body?.object === 'page' ? 'messenger' : body?.object === 'instagram' ? 'instagram' : null;
+    if (!type) return { status: 200, body: { ok: true, ignored: 'object' } };
+    const total: IngestSummary = { processed: 0, duplicates: 0, ignored: 0 };
+    for (const entry of body?.entry ?? []) {
+      if (!entry.id) continue;
+      let target: ChannelRecord | null = null;
+      if (keyCh.type === type && keyCh.externalAccountId === String(entry.id)) target = keyCh;
+      else {
+        const { rows } = await this.app.pools.app.query('SELECT * FROM channel_resolve_external($1, $2)', [type, String(entry.id)]);
+        const r = rows[0];
+        if (r && r.tenant_id === keyCh.tenantId) {
+          const cand = await this.tx(r.tenant_id, (c) => this.load(c, r.channel_id));
+          let candCreds: Record<string, string> = {};
+          try { candCreds = this.registry.vault.decrypt(cand.credentialsEnc); } catch { /* unreadable: ignore */ }
+          if (cand.config.mode === 'own_app' && candCreds.appId === keyCreds.appId) target = cand;
+        }
+      }
+      if (!target) { total.ignored++; continue; }
+      const events = await this.connectorOf(target).parseWebhook(this.context(target), { ...req, body: { object: body?.object, entry: [entry] } });
+      const s = await this.ingest(target.tenantId, target, events);
+      total.processed += s.processed; total.duplicates += s.duplicates; total.ignored += s.ignored;
+    }
+    return { status: 200, body: { ok: true, ...total } };
   }
 
   /** Meta delivers every page/account to ONE app-level URL: verify once, then route each entry to its channel. */

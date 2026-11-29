@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import clsx from 'clsx';
-import { AlertTriangle, CheckCircle2, Copy, Plug, Plus, QrCode, RefreshCw, Settings2, Trash2, Unplug } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, ChevronDown, Copy, Plug, Plus, QrCode, RefreshCw, Settings2, Trash2, Unplug } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Badge, Button, Card, EmptyState, ErrorState, FormError, Modal, SelectField, Skeleton, TextAreaField, TextField } from '../../components/ui/primitives';
@@ -89,7 +89,7 @@ export default function Channels() {
                       {!c.available ? <Badge>Coming later</Badge> : null}
                       {c.available && (c.type === 'messenger' || c.type === 'instagram') ? <Badge tone="amber">Not verified</Badge> : null}
                     </p>
-                    <p className="mt-0.5 text-[13px] text-mist-500">{c.setup === 'qr' ? 'Link a phone with a QR code' : c.setup === 'token' ? 'Paste your bot token' : c.setup === 'oauth' ? 'Log in with Facebook' : c.setup === 'none' && c.available ? 'Embed a chat widget on your site' : 'Planned for a later release'}</p>
+                    <p className="mt-0.5 text-[13px] text-mist-500">{c.setup === 'qr' ? 'Link a phone with a QR code' : c.setup === 'token' ? 'Paste your bot token' : c.setup === 'oauth' ? 'Use your own Meta app, or log in with Facebook' : c.setup === 'none' && c.available ? 'Embed a chat widget on your site' : 'Planned for a later release'}</p>
                     <Button size="sm" variant="secondary" className="mt-2.5" icon={Plus} disabled={!c.available} onClick={() => setAdding(c)}>Add</Button>
                   </div>
                 </Card>
@@ -234,6 +234,68 @@ function AddChannel({ item, onClose, onCreated }: { item: CatalogItem; onClose: 
 }
 
 /* ───────────────────────── connect / settings ───────────────────────── */
+/* ───────────────────────── Messenger / Instagram ───────────────────────── */
+
+const GUIDE_STEPS: Array<{ title: string; body: React.ReactNode }> = [
+  { title: '1. Create a Meta app (once)', body: <>Open <a className="underline" href="https://developers.facebook.com/apps" target="_blank" rel="noreferrer">developers.facebook.com/apps</a> and log in with the Facebook account that manages your Page. Click <strong>Create app</strong>, choose the <strong>Business</strong> type (or “Other” → Business), give it any name. Then <strong>Add product → Messenger</strong>{' '}(and <strong>Instagram</strong> if you connect Instagram).</> },
+  { title: '2. Copy the App ID and App Secret', body: <>In your app open <strong>App settings → Basic</strong>. Copy the <strong>App ID</strong>. Next to <strong>App secret</strong> click <strong>Show</strong>, enter your Facebook password, and copy it. Never share the secret with anyone else.</> },
+  { title: '3. Create the Page access token', body: <>Open <a className="underline" href="https://developers.facebook.com/tools/explorer" target="_blank" rel="noreferrer">Graph API Explorer</a>. Choose <strong>your app</strong> on the right, then <strong>User or Page → Get Page Access Token</strong>. Tick these permissions: <code>pages_show_list</code>, <code>pages_manage_metadata</code>, <code>pages_messaging</code>{' '}(for Instagram also <code>instagram_basic</code> and <code>instagram_manage_messages</code>). Click <strong>Generate Access Token</strong> and approve your Page. In the <strong>User or Page</strong> list pick your Page; the token shown is the Page token.</> },
+  { title: '4. Make the token long-lived (important)', body: <>Short tokens stop working after about an hour. Open the <a className="underline" href="https://developers.facebook.com/tools/debug/accesstoken" target="_blank" rel="noreferrer">Access Token Debugger</a>, paste the <em>user</em> token from step 3 before choosing the Page, click <strong>Debug</strong> and then <strong>Extend Access Token</strong>. Use that extended token in Graph API Explorer with <code>me/accounts</code> to read your Page’s token: Page tokens made this way <strong>do not expire</strong>. We show a warning if the token you paste does expire.</> },
+  { title: '5. Paste the three values here', body: <>Paste <strong>App ID</strong>, <strong>App Secret</strong> and <strong>Page access token</strong> in the form and press Connect. We check them with Meta, tell you if a permission is missing, and set up the webhook on your app automatically. You do not need to copy any URL.</> },
+  { title: '6. Test it', body: <>Send a message to your Page from another Facebook account. While the app is in <strong>Development</strong> mode only people with a role on the app (Admin, Developer, Tester) can chat with it: add them in <strong>App roles → Roles</strong>. To serve everyone, switch the app to <strong>Live</strong> (toggle at the top of the app dashboard; it needs a Privacy Policy URL in App settings → Basic). If Meta still blocks messages from the public, the <code>pages_messaging</code> permission needs Meta’s App Review; the connection here stays the same.</> },
+];
+
+function MetaConnect({ channel: c, onClose, oauthPending, onOauth }: { channel: Channel; onClose: () => void; oauthPending: boolean; onOauth: () => void }) {
+  const qc = useQueryClient();
+  const toast = useToast();
+  const [tab, setTab] = useState<'own' | 'login'>('own');
+  const [appId, setAppId] = useState('');
+  const [appSecret, setAppSecret] = useState('');
+  const [pageToken, setPageToken] = useState('');
+  const [open, setOpen] = useState<number | null>(0);
+  const connect = useMutation({
+    mutationFn: () => api<{ status: ChannelStatus; message: string | null }>(`/channels/${c.id}/connect`, { body: { appId: appId.trim(), appSecret: appSecret.trim(), pageToken: pageToken.trim() } }),
+    onSuccess: async (r) => { await qc.invalidateQueries({ queryKey: ['channels'] }); toast.success(r.message ?? `${c.name} is connected`); onClose(); },
+  });
+  const ready = /^\d{6,24}$/.test(appId.trim()) && appSecret.trim().length >= 16 && pageToken.trim().length >= 20;
+  return (
+    <div className="space-y-4">
+      <div role="tablist" className="grid grid-cols-2 gap-1 rounded-xl bg-mist-100 p-1 text-sm">
+        {([['own', 'Use my own Meta app'], ['login', 'Log in with Facebook']] as const).map(([k, label]) => (
+          <button key={k} role="tab" aria-selected={tab === k} onClick={() => setTab(k)} className={clsx('rounded-lg px-3 py-2 font-medium', tab === k ? 'bg-white text-mist-900 shadow-sm' : 'text-mist-600 hover:text-mist-900')}>{label}</button>
+        ))}
+      </div>
+      {tab === 'own' ? (
+        <div className="space-y-4">
+          <p className="text-[13px] text-mist-600">Connect with the details of <strong>your own</strong> Meta app. The App Secret and token are stored encrypted on the server and never shown again.</p>
+          <div className="divide-y divide-mist-200 rounded-xl border border-mist-200">
+            {GUIDE_STEPS.map((s, i) => (
+              <div key={s.title}>
+                <button type="button" onClick={() => setOpen(open === i ? null : i)} aria-expanded={open === i} className="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left text-sm font-medium text-mist-900">
+                  {s.title}<ChevronDown className={clsx('size-4 shrink-0 text-mist-400 transition', open === i && 'rotate-180')} />
+                </button>
+                {open === i ? <div className="px-3.5 pb-3 text-[13px] leading-relaxed text-mist-700">{s.body}</div> : null}
+              </div>
+            ))}
+          </div>
+          <FormError error={connect.error} />
+          <form onSubmit={(e) => { e.preventDefault(); if (ready) connect.mutate(); }} className="space-y-3">
+            <TextField label="App ID" inputMode="numeric" autoComplete="off" value={appId} onChange={(e) => setAppId(e.target.value)} placeholder="e.g. 1741164530679338" />
+            <TextField label="App Secret" type="password" autoComplete="off" value={appSecret} onChange={(e) => setAppSecret(e.target.value)} />
+            <TextField label={c.type === 'instagram' ? 'Page access token (of the Page linked to Instagram)' : 'Page access token'} type="password" autoComplete="off" value={pageToken} onChange={(e) => setPageToken(e.target.value)} />
+            <div className="flex justify-end gap-2"><Button variant="secondary" onClick={onClose}>Cancel</Button><Button type="submit" loading={connect.isPending} disabled={!ready}>Connect</Button></div>
+          </form>
+        </div>
+      ) : (
+        <div className="space-y-4">
+          <p className="rounded-xl bg-amber-50 px-3.5 py-2.5 text-[13px] text-amber-900">Prepared but <strong>not verified with Meta</strong>. It needs the platform’s Meta app to have approved permissions (App Review). Until then only people with a role on that app can connect. After you log in and choose a page, the channel stays “Awaiting Meta approval” until a real message arrives.</p>
+          <div className="flex justify-end gap-2"><Button variant="secondary" onClick={onClose}>Cancel</Button><Button loading={oauthPending} onClick={onOauth}>Connect with Facebook</Button></div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function SetupModal({ channel: c, metaError, onClose }: { channel: Channel; metaError: string | null; onClose: () => void }) {
   const qc = useQueryClient();
   const toast = useToast();
@@ -326,10 +388,7 @@ function SetupModal({ channel: c, metaError, onClose }: { channel: Channel; meta
               </ul>
             </div>
           ) : (
-            <div className="space-y-4">
-              <p className="rounded-xl bg-amber-50 px-3.5 py-2.5 text-[13px] text-amber-900">Prepared but <strong>not verified with Meta</strong>. It needs a Meta app with approved permissions (App Review) and a public HTTPS address. After you log in and choose a page, the channel stays “Awaiting Meta approval” until a real message arrives.</p>
-              <div className="flex justify-end gap-2"><Button variant="secondary" onClick={onClose}>Cancel</Button><Button loading={oauth.isPending} onClick={() => oauth.mutate()}>Connect with Facebook</Button></div>
-            </div>
+            <MetaConnect channel={c} onClose={onClose} oauthPending={oauth.isPending} onOauth={() => oauth.mutate()} />
           )
         ) : null}
       </div>

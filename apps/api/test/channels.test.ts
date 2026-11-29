@@ -74,7 +74,7 @@ describe('Channels & conversations (Part 3)', () => {
       assert.equal(byType.telegram.serverReady, true);
       assert.equal(byType.tiktok.available, false);
       assert.equal(byType.whatsapp.unofficial, true);
-      assert.ok(byType.messenger.notes.join(' ').includes('not verified'));
+      assert.ok(byType.messenger.notes.join(' ').toLowerCase().includes('not verified'));
       const tt = await a.client.post('/channels', { type: 'tiktok', name: 'TikTok' });
       assert.equal(tt.status, 409);
       assert.equal(env.app.channels.registry.get('whatsapp', 'whatsapp_cloud').available, false);
@@ -692,6 +692,107 @@ describe('Channels & conversations (Part 3)', () => {
   });
 
   // ─────────────────────────────────────────────── Website chat
+  describe('Messenger & Instagram — "own app" mode (customer brings App ID + App Secret + Page token)', () => {
+    const OWN = { appId: '555555555', appSecret: 'OWNSECRET1234567890abcdef', pageToken: 'OWN-PAGE-TOKEN-abcdefghijklmnopqrstuvwxyz' };
+    const ownSign = (raw: string, secret = OWN.appSecret) => `sha256=${createHmac('sha256', secret).update(raw).digest('hex')}`;
+    const ownHook = (key: string, body: unknown, signature?: string | null) => {
+      const raw = JSON.stringify(body);
+      const headers: Record<string, string> = { 'content-type': 'application/json' };
+      if (signature !== null) headers['x-hub-signature-256'] = signature ?? ownSign(raw);
+      return env.app.inject({ method: 'POST', url: `/api/v1/webhooks/channel/${key}`, payload: raw, headers });
+    };
+    let msn: { id: string }; let ign: { id: string }; let key = '';
+
+    it('refuses bad app credentials, wrong token kinds and missing permissions with clear messages', async () => {
+      msn = await createChannel(a, 'messenger', 'Own Messenger', { employeeId: aEmp });
+      const tryConnect = (over: object) => a.client.post(`/channels/${msn.id}/connect`, { ...OWN, ...over });
+      let r = await tryConnect({ appSecret: 'WRONGSECRET1234567890abcdef' });
+      assert.equal(r.status, 400); assert.equal(r.body.error.code, 'invalid_app_credentials');
+      r = await tryConnect({ pageToken: 'USER-TOKEN-abcdefghijklmnopqrstuvwxyz' });
+      assert.equal(r.body.error.code, 'not_a_page_token');
+      r = await tryConnect({ pageToken: 'LIMITED-TOKEN-abcdefghijklmnopqrstuvwxyz' });
+      assert.equal(r.body.error.code, 'missing_permissions'); assert.match(r.body.error.message, /pages_messaging/);
+      r = await tryConnect({ pageToken: 'OTHERAPP-TOKEN-abcdefghijklmnopqrstuvwxyz' });
+      assert.equal(r.body.error.code, 'token_other_app');
+      r = await tryConnect({ appId: 'abc' });
+      assert.equal(r.body.error.code, 'invalid_input');
+      assert.equal((await a.client.get(`/channels/${msn.id}`)).body.status, 'pending');
+      assert.equal(env.graph.subscriptions.length, 0, 'nothing is registered on Meta when validation fails');
+    });
+
+    it('connects: registers THIS channel\'s webhook on the customer\'s app, Meta can verify it, secrets are never returned', async () => {
+      const r = await a.client.post(`/channels/${msn.id}/connect`, OWN);
+      assert.equal(r.status, 200, JSON.stringify(r.body));
+      assert.equal(r.body.status, 'connected');
+      key = await keyOf(msn.id);
+      const sub = env.graph.subscriptions[0]!;
+      assert.equal(sub.object, 'page');
+      assert.equal(sub.callback, `https://app.example.test/api/v1/webhooks/channel/${key}`);
+      const ok = await env.app.inject({ method: 'GET', url: `/api/v1/webhooks/channel/${key}?hub.mode=subscribe&hub.verify_token=${sub.verify}&hub.challenge=777` });
+      assert.equal(ok.statusCode, 200); assert.equal(ok.body, '777');
+      assert.equal((await env.app.inject({ method: 'GET', url: `/api/v1/webhooks/channel/${key}?hub.mode=subscribe&hub.verify_token=nope&hub.challenge=1` })).statusCode, 403);
+      const d = await a.client.get(`/channels/${msn.id}`);
+      assert.equal(d.body.config.mode, 'own_app'); assert.equal(d.body.config.tokenNeverExpires, true);
+      assert.equal(d.body.webhookUrl, sub.callback);
+      const dump = JSON.stringify([r.body, d.body, (await a.client.get('/channels')).body]);
+      for (const secret of [OWN.appSecret, OWN.pageToken, sub.verify]) assert.ok(!dump.includes(secret), 'no secret in API output');
+      const row = (await env.owner.query('SELECT credentials_enc FROM channels WHERE id = $1', [msn.id])).rows[0];
+      assert.ok(!String(row.credentials_enc).includes(OWN.appSecret), 'stored encrypted');
+    });
+
+    it('receives messages only with a valid signature from THAT app; the employee answers using the Page token', async () => {
+      const ev = msgEvent('OWNPAGE1', 'OWN-PSID-1', 'own.mid.1', 'How much is the latte?');
+      assert.equal((await ownHook(key, ev, ownSign(JSON.stringify(ev), 'APP-SECRET-xyz'))).statusCode, 401, 'the platform app secret is not accepted');
+      assert.equal((await ownHook(key, ev, 'sha256=deadbeef')).statusCode, 401);
+      assert.equal((await ownHook(key, ev, null)).statusCode, 401);
+      assert.equal((await messagesOf(msn.id)).length, 0);
+      env.graph.calls = [];
+      const r = await ownHook(key, ev);
+      assert.equal(r.statusCode, 200, r.body);
+      await settle();
+      const msgs = await messagesOf(msn.id);
+      assert.equal(msgs.length, 2);
+      assert.equal(env.graph.callsTo('/OWNPAGE1/messages')[0]!.headers.authorization, `Bearer ${OWN.pageToken}`);
+      assert.equal((await ownHook(key, ev)).json().duplicates, 1, 'replay is deduplicated');
+    });
+
+    it('one app, two channels (Messenger + Instagram): Instagram events routed to the Instagram channel of the same company', async () => {
+      ign = await createChannel(a, 'instagram', 'Own Instagram', { employeeId: aEmp });
+      const r = await a.client.post(`/channels/${ign.id}/connect`, OWN);
+      assert.equal(r.status, 200, JSON.stringify(r.body));
+      assert.equal(env.graph.subscriptions.at(-1)!.object, 'instagram');
+      const ev = msgEvent('OWNIG1', 'OWN-IGSID-1', 'own.ig.1', 'hello', 'instagram');
+      const res = await ownHook(key, ev); // delivered to the Messenger channel's URL (Meta uses one URL per app)
+      assert.equal(res.json().processed, 1);
+      assert.equal((await messagesOf(ign.id)).length >= 1, true);
+      assert.equal((await a.client.get('/conversations?platform=instagram&search=OWN-IGSID')).body.items.length, 1);
+      assert.equal((await a.client.get('/conversations?platform=messenger&search=OWN-IGSID')).body.items.length, 0);
+    });
+
+    it('is isolated between companies: another company cannot take the same page, and its pages are never reached through our URL', async () => {
+      const dup = await createChannel(b, 'messenger', 'Gadget Own');
+      const r = await b.client.post(`/channels/${dup.id}/connect`, OWN);
+      assert.equal(r.status, 409); assert.equal(r.body.error.code, 'account_already_connected');
+      const own2 = await b.client.post(`/channels/${dup.id}/connect`, { ...OWN, pageToken: 'OWN-PAGE2-TOKEN-abcdefghijklmnopqrstuvwxyz' });
+      assert.equal(own2.status, 200, JSON.stringify(own2.body));
+      const ev = msgEvent('OWNPAGE2', 'X-PSID', 'cross.1', 'hi');
+      const res = await ownHook(key, ev); // A's URL (valid signature, same app) carrying an entry that belongs to company B
+      assert.equal(res.statusCode, 200);
+      assert.equal(res.json().ignored, 1); assert.equal(res.json().processed, 0);
+      assert.equal((await messagesOf(dup.id)).length, 0);
+    });
+
+    it('warns when the token expires; disconnect removes the webhook link', async () => {
+      const ch = await createChannel(a, 'messenger', 'Expiring');
+      const r = await a.client.post(`/channels/${ch.id}/connect`, { ...OWN, pageToken: 'EXPIRING-TOKEN-abcdefghijklmnopqrstuvwxyz' });
+      assert.equal(r.status, 200); assert.match(r.body.message, /expires/);
+      assert.equal((await a.client.get(`/channels/${ch.id}`)).body.config.tokenNeverExpires, false);
+      assert.equal((await a.client.post(`/channels/${msn.id}/disconnect`, {})).status, 200);
+      const ev = msgEvent('OWNPAGE1', 'OWN-PSID-2', 'own.mid.2', 'hello');
+      assert.equal((await ownHook(key, ev)).statusCode, 404, 'a disconnected channel no longer accepts events');
+    });
+  });
+
   describe('Website chat widget', () => {
     let ch: { id: string; status: string }; let key: string; let token: string;
     const wget = (path: string, headers: Record<string, string> = {}) => env.app.inject({ method: 'GET', url: `/api/v1/widget/${key}${path}`, headers });

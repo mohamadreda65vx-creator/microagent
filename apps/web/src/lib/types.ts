@@ -179,7 +179,7 @@ export interface PlatformTenant {
 export type ChannelType = 'whatsapp' | 'messenger' | 'instagram' | 'telegram' | 'website' | 'tiktok';
 export type ChannelStatus = 'pending' | 'connecting' | 'connected' | 'disconnected' | 'error' | 'awaiting_approval' | 'not_configured';
 export interface ChannelCapabilities { sendFiles: boolean; deliveryStatus: boolean; replyWindowHours: number | null; maxTextLength: number }
-export interface CatalogItem { type: ChannelType; label: string; provider: string; available: boolean; setup: 'token' | 'qr' | 'oauth' | 'none'; serverReady: boolean; unofficial: boolean; notes: string[]; capabilities: ChannelCapabilities }
+export interface CatalogItem { type: ChannelType; label: string; provider: string; available: boolean; setup: 'token' | 'qr' | 'oauth' | 'none'; serverReady: boolean; ownApp?: boolean; ownAppReady?: boolean; unofficial: boolean; notes: string[]; capabilities: ChannelCapabilities }
 export interface Channel {
   id: string;
   type: ChannelType;

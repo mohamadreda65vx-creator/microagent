@@ -36,6 +36,14 @@ export async function publicChannelRoutes(app: FastifyInstance): Promise<void> {
     return reply.status(r.status).send(r.body);
   });
 
+  // Own-app Meta channels: Meta verifies this channel's URL with a GET (hub.challenge) before it starts sending events.
+  app.get('/webhooks/channel/:key', { config: { rateLimit: { max: 60, timeWindow: '1 minute' } } }, async (req, reply) => {
+    const { key } = z.object({ key: z.string().min(8).max(64) }).parse(req.params);
+    const challenge = await m.verifyOwnAppChallenge(key, req.query as Record<string, string | undefined>);
+    if (challenge === null) return reply.status(403).send({ error: { code: 'forbidden', message: 'Verification failed' } });
+    return reply.type('text/plain').send(challenge);
+  });
+
   // Meta: GET = one-time verification of the callback URL; POST = events for every connected page.
   app.get('/webhooks/meta', { config: { rateLimit: { max: 60, timeWindow: '1 minute' } } }, async (req, reply) => {
     const q = req.query as Record<string, string | undefined>;

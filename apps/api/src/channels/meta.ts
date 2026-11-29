@@ -66,6 +66,50 @@ export class MetaPlatform {
     return (r.data.data ?? []).map((p) => ({ id: p.id, name: p.name, token: p.access_token, igId: p.instagram_business_account?.id, igUsername: p.instagram_business_account?.username }));
   }
 
+  /**
+   * "Own app" mode (like n8n): the customer brings their own Meta app (App ID + App Secret) and a Page access token.
+   * Because the customer owns the app and administers the Page, Meta needs no App Review for it.
+   * We validate the token against the app, check the permissions, and register this channel's webhook on THEIR app.
+   */
+  async inspectOwnApp(type: 'messenger' | 'instagram', appId: string, appSecret: string, pageToken: string): Promise<{ pageId: string; pageName: string; igId?: string; igUsername?: string; neverExpires: boolean; expiresAt: number | null }> {
+    const secrets = [appSecret, pageToken];
+    const appToken = `${appId}|${appSecret}`;
+    const dbg = await this.guard(() => http<{ data?: { app_id?: string; type?: string; is_valid?: boolean; expires_at?: number; scopes?: string[]; profile_id?: string; error?: { message?: string } } }>(`${this.graph('/debug_token')}?${new URLSearchParams({ input_token: pageToken, access_token: appToken })}`, { secrets: [...secrets, appToken] }).catch((e) => { throw mapOwnAppError(e); }));
+    const d = dbg.data.data;
+    if (!d) throw new ChannelError('invalid_token', 'Meta did not recognise this token.', { status: 400, retryable: false });
+    if (String(d.app_id) !== appId) throw new ChannelError('token_other_app', 'This token was created by a different Meta app than the App ID you entered. Generate the token from the same app.', { status: 400, retryable: false });
+    if (!d.is_valid) throw new ChannelError('invalid_token', d.error?.message ?? 'This access token is not valid (expired or revoked). Generate a new one.', { status: 400, retryable: false });
+    if (d.type !== 'PAGE') throw new ChannelError('not_a_page_token', 'This is a User token, not a Page token. Use the Page Access Token of the Facebook Page (see the guide, step “Get the Page token”).', { status: 400, retryable: false });
+    const need = type === 'instagram' ? ['pages_messaging', 'pages_manage_metadata', 'instagram_basic', 'instagram_manage_messages'] : ['pages_messaging', 'pages_manage_metadata'];
+    if (Array.isArray(d.scopes) && d.scopes.length) {
+      const missing = need.filter((x) => !d.scopes!.includes(x));
+      if (missing.length) throw new ChannelError('missing_permissions', `The token is missing these permissions: ${missing.join(', ')}. Generate the token again and tick them.`, { status: 400, retryable: false });
+    }
+    const pageId = String(d.profile_id ?? '');
+    if (!pageId) throw new ChannelError('not_a_page_token', 'Could not read the Page id from this token.', { status: 400, retryable: false });
+    const page = await this.guard(() => http<{ id: string; name?: string; instagram_business_account?: { id: string; username?: string } }>(`${this.graph(`/${pageId}`)}?${new URLSearchParams({ fields: 'id,name,instagram_business_account{id,username}' })}`, { headers: { authorization: `Bearer ${pageToken}` }, secrets }));
+    const exp = d.expires_at && d.expires_at > 0 ? d.expires_at : null;
+    return { pageId, pageName: page.data.name ?? pageId, igId: page.data.instagram_business_account?.id, igUsername: page.data.instagram_business_account?.username, neverExpires: !exp, expiresAt: exp };
+  }
+
+  /** Point the customer's app webhook at this channel and let Meta verify it (our GET handler answers the challenge). */
+  async registerOwnAppWebhook(type: 'messenger' | 'instagram', appId: string, appSecret: string, callbackUrl: string, verifyToken: string): Promise<void> {
+    const appToken = `${appId}|${appSecret}`;
+    const q = new URLSearchParams({
+      object: type === 'instagram' ? 'instagram' : 'page',
+      callback_url: callbackUrl,
+      verify_token: verifyToken,
+      fields: type === 'instagram' ? 'messages,messaging_postbacks,message_reactions' : 'messages,messaging_postbacks,message_deliveries,message_reads',
+      access_token: appToken,
+    });
+    await this.guard(() => http(`${this.graph(`/${appId}/subscriptions`)}?${q}`, { method: 'POST', secrets: [appSecret, appToken, verifyToken] }).catch((e) => { throw mapOwnAppError(e); }));
+  }
+
+  verifySignatureWith(secret: string, rawBody: Buffer, header: string | undefined): boolean {
+    const expected = `sha256=${createHmac('sha256', secret).update(rawBody).digest('hex')}`;
+    return safeEqual(header, expected);
+  }
+
   async guard<T>(fn: () => Promise<T>): Promise<T> {
     try {
       return await fn();
@@ -80,6 +124,16 @@ export class MetaPlatform {
     const expected = `sha256=${createHmac('sha256', appSecret).update(rawBody).digest('hex')}`;
     return safeEqual(header, expected);
   }
+}
+
+/** Friendlier messages for the "own app" setup mistakes people actually make. */
+function mapOwnAppError(e: unknown): unknown {
+  if (!(e instanceof ChannelError)) return e;
+  const err = (providerBody(e) as { error?: { code?: number; message?: string } } | undefined)?.error;
+  if (!err) return e;
+  if (err.code === 190 || err.code === 101) return new ChannelError('invalid_app_credentials', 'Meta rejected the App ID / App Secret. Re-copy them from App settings → Basic (the secret is hidden until you click Show).', { status: 400, retryable: false });
+  if (err.code === 100) return new ChannelError('app_setup_problem', `Meta refused the webhook setup: ${err.message ?? ''} Check that the app is in Live/Development mode, has the Messenger product added, and the Page is yours.`, { status: 400, retryable: false });
+  return e;
 }
 
 function mapGraphError(e: unknown): unknown {
@@ -104,7 +158,8 @@ export class MetaConnector implements Connector {
   constructor(readonly type: Extract<ChannelType, 'messenger' | 'instagram'>, private readonly platform: MetaPlatform) {}
 
   /** `input` = { pageId, pageToken, igId? } chosen after OAuth. Subscribes the Page to our app's webhook. */
-  async connect(input: Record<string, string>, _ctx: ConnectorContext): Promise<ConnectResult> {
+  async connect(input: Record<string, string>, ctx: ConnectorContext): Promise<ConnectResult> {
+    if (input.appId) return this.connectOwnApp(input, ctx);
     this.platform.need();
     const pageId = input.pageId;
     const token = input.pageToken;
@@ -125,6 +180,36 @@ export class MetaConnector implements Connector {
       externalAccountId: account,
       config: { pageName: input.pageName ?? null, igUsername: input.igUsername ?? null, verified: false },
       message: 'Connected to Meta. It is NOT verified yet: it becomes active when the first real message arrives (Meta app review is required for customers outside your team).',
+    };
+  }
+
+  /** input = { appId, appSecret, pageToken, verifyToken } (verifyToken is derived by the server per channel). */
+  private async connectOwnApp(input: Record<string, string>, ctx: ConnectorContext): Promise<ConnectResult> {
+    const appId = (input.appId ?? '').trim();
+    const appSecret = (input.appSecret ?? '').trim();
+    const pageToken = (input.pageToken ?? '').trim();
+    const verifyToken = input.verifyToken;
+    if (!/^\d{6,24}$/.test(appId)) throw new ChannelError('invalid_input', 'App ID must be the numeric id from App settings → Basic.', { status: 400 });
+    if (appSecret.length < 16 || pageToken.length < 20 || !verifyToken) throw new ChannelError('invalid_input', 'Enter the App Secret and the Page Access Token.', { status: 400 });
+    const info = await this.platform.inspectOwnApp(this.type, appId, appSecret, pageToken);
+    const account = this.type === 'instagram' ? info.igId : info.pageId;
+    if (!account) throw new ChannelError('no_instagram_account', 'This Facebook Page has no Instagram professional account linked.', { status: 400 });
+    // 1) the app-level callback (Meta calls our GET handler to verify it) 2) subscribe the Page to the app.
+    await this.platform.registerOwnAppWebhook(this.type, appId, appSecret, ctx.webhookUrl, verifyToken);
+    await this.platform.guard(() =>
+      http(this.platform.graph(`/${info.pageId}/subscribed_apps`), {
+        method: 'POST',
+        headers: { authorization: `Bearer ${pageToken}` },
+        json: { subscribed_fields: ['messages', 'messaging_postbacks', 'message_deliveries', 'message_reads'].join(',') },
+        secrets: [pageToken],
+      }),
+    );
+    return {
+      status: 'connected',
+      creds: { pageId: info.pageId, pageToken, appId, appSecret, verifyToken },
+      externalAccountId: account,
+      config: { mode: 'own_app', appId, pageName: info.pageName, igUsername: info.igUsername ?? null, verified: true, tokenNeverExpires: info.neverExpires, tokenExpiresAt: info.expiresAt },
+      message: info.neverExpires ? 'Connected. Send a message to the Page from another account to test it.' : 'Connected, but this token expires. Use a long-lived Page token so the connection does not stop (see the guide).',
     };
   }
 
@@ -155,6 +240,11 @@ export class MetaConnector implements Connector {
 
   /** The signature was already verified for the whole request by the webhook route; `req.body` here is ONE entry. */
   async parseWebhook(_ctx: ConnectorContext, req: WebhookRequest): Promise<WebhookEvent[]> {
+    // Own-app channels: this app's secret signs the request (shared-app requests were already verified by the route).
+    if (_ctx.creds.appSecret) {
+      const sig = req.headers['x-hub-signature-256'];
+      if (!this.platform.verifySignatureWith(_ctx.creds.appSecret, req.rawBody, Array.isArray(sig) ? sig[0] : sig)) throw new ChannelError('invalid_signature', 'Bad signature', { status: 401, retryable: false });
+    }
     const body = req.body as { entry?: Array<{ id?: string; messaging?: any[] }> } | undefined;
     const events: WebhookEvent[] = [];
     for (const entry of body?.entry ?? []) {

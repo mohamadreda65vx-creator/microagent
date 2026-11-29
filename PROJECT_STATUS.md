@@ -141,3 +141,8 @@ OpenRouter API key · SMTP account · VPS + domain/DNS access · Telegram bot to
 
 ### Production readiness — honest verdict
 **Not production-ready yet.** It is ready for a **private pilot on a VPS with a few friendly customers** once you (1) deploy with HTTPS and SMTP, (2) test each real provider with real accounts (Telegram first), (3) run the load script on the real VPS, (4) confirm plan limits/pricing, (5) restore-test a backup, and (6) accept the known limitations above. Passing tests and screens do not prove security or capacity; the evidence we have is listed above and is limited to local stand-ins.
+
+## Update: Messenger/Instagram "own app" mode (no App Review of the platform app)
+- A company can connect Messenger/Instagram with its OWN Meta app: App ID + App Secret + Page access token (like n8n). The server validates the token against the app (debug_token), checks permissions, registers the webhook on the customer's app automatically (per-channel URL `/api/v1/webhooks/channel/:key`, verify token derived from CHANNEL_SECRET_KEY, not stored) and verifies every webhook with THAT app's secret.
+- Isolation: events are only routed to channels of the same company that use the same app id. Same Page cannot be connected by two companies.
+- UI has a step-by-step guide. Tested against a local stand-in of the Graph API only (318/318 tests). NOT yet verified against real Meta. Open question to verify with a real Page: whether Meta delivers messages from the public (users without an app role) while the permission is at Standard Access; if not, `pages_messaging` needs Advanced Access (App Review) for that app.

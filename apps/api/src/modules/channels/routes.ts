@@ -39,7 +39,7 @@ function view(m: ChannelManager, r: Record<string, any>) {
     config: cfg,
     hasQr,
     account,
-    webhookUrl: r.type === 'website' ? null : m.webhookUrl({ type: r.type, publicKey: r.publicKey }),
+    webhookUrl: r.type === 'website' ? null : m.webhookUrl({ type: r.type, publicKey: r.publicKey, config: r.config }),
     setup: SETUP[r.type as ChannelType],
     unofficial: r.provider === 'evolution',
     pendingPages: Array.isArray((r.config ?? {}).pages) ? ((r.config as any).pages as Array<{ id: string; name: string; igId?: string; igUsername?: string }>) : [],
@@ -74,9 +74,9 @@ export async function channelRoutes(app: FastifyInstance): Promise<void> {
         let serverReady = m.registry.vault.configured;
         if (type === 'whatsapp') { if (!cfg.channels.evolution.url || !cfg.channels.evolution.key) { serverReady = false; notes.push('The server has no Evolution API configured (EVOLUTION_API_URL / EVOLUTION_API_KEY).'); } notes.push('Unofficial QR connection (WhatsApp Web). Your number can be restricted by WhatsApp. Use it for testing; plan to move to the official WhatsApp Cloud API.'); }
         if (type === 'telegram' && !publicHttps) { serverReady = false; notes.push('Telegram needs a public https:// APP_URL to send messages to MicroAgent.'); }
-        if (type === 'messenger' || type === 'instagram') { if (!m.registry.meta.configured) { serverReady = false; notes.push('Meta is not configured on this server (META_APP_ID / META_APP_SECRET / META_VERIFY_TOKEN).'); } notes.push('Prepared, not verified with Meta. It needs a Meta app, approved permissions (App Review) and a public https address. It is marked “awaiting approval” until a real message arrives.'); }
+        if (type === 'messenger' || type === 'instagram') { if (!m.registry.meta.configured) { serverReady = false; } notes.push('Not verified with Meta yet. You can connect with your own Meta app (App ID + App Secret + Page token): there is a step-by-step guide in the next screen. “Log in with Facebook” needs the platform app to pass Meta App Review.'); }
         if (!c.available && c.unavailableReason) notes.push(c.unavailableReason);
-        return { type, label: PLATFORM_LABEL[type], provider: DEFAULT_PROVIDER[type], available: c.available, setup: SETUP[type], serverReady: c.available && serverReady, unofficial: DEFAULT_PROVIDER[type] === 'evolution', notes, capabilities: c.capabilities };
+        return { type, label: PLATFORM_LABEL[type], provider: DEFAULT_PROVIDER[type], available: c.available, setup: SETUP[type], serverReady: c.available && serverReady, unofficial: DEFAULT_PROVIDER[type] === 'evolution', ownApp: type === 'messenger' || type === 'instagram', ownAppReady: m.registry.vault.configured && publicHttps, notes, capabilities: c.capabilities };
       }),
     };
   });
@@ -132,9 +132,10 @@ export async function channelRoutes(app: FastifyInstance): Promise<void> {
 
   app.post('/channels/:id/connect', { preHandler: manage }, async (req) => {
     const { id } = idParam.parse(req.params);
-    const b = z.object({ botToken: z.string().trim().max(200).optional() }).parse(req.body ?? {});
+    const b = z.object({ botToken: z.string().trim().max(200).optional(), appId: z.string().trim().max(30).optional(), appSecret: z.string().trim().max(200).optional(), pageToken: z.string().trim().max(1000).optional() }).parse(req.body ?? {});
     const a = req.auth!;
-    const res = await m.connect(a.tenantId!, a.userId, id, b.botToken ? { botToken: b.botToken } : {}).catch((e) => { throw e instanceof AppError ? e : e; });
+    const input: Record<string, string> = b.botToken ? { botToken: b.botToken } : b.appId ? { appId: b.appId, appSecret: b.appSecret ?? '', pageToken: b.pageToken ?? '' } : {};
+    const res = await m.connect(a.tenantId!, a.userId, id, input).catch((e) => { throw e instanceof AppError ? e : e; });
     return { status: res.status, qr: res.qr ?? null, message: res.message ?? null };
   });
 
