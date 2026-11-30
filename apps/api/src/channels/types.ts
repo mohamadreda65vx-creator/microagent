@@ -65,6 +65,8 @@ export interface WebhookRequest {
   rawBody: Buffer;
 }
 
+export interface PostSummary { text: string; url: string | null; at: Date | null }
+
 export interface OutboundFile {
   kind: AttachmentKind;
   name: string;
@@ -138,6 +140,8 @@ export interface Connector {
   send(ctx: ConnectorContext, out: OutboundMessage): Promise<SendResult>;
   /** Best-effort display name for a new contact (Messenger/Instagram only expose an opaque id in webhooks). */
   profile?(ctx: ConnectorContext, contactExternalId: string): Promise<{ name?: string }>;
+  /** Recent public posts of the connected account (used to teach the AI employee about the business). */
+  listPosts?(ctx: ConnectorContext, limit: number): Promise<PostSummary[]>;
   /** Fetch an inbound attachment on demand. */
   download?(ctx: ConnectorContext, att: AttachmentMeta): Promise<{ data: Buffer; mime: string; name: string }>;
 }

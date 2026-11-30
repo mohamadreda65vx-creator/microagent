@@ -546,13 +546,29 @@ export class ChannelManager {
 
     // Save the answer and mark the questions answered in ONE transaction, so a crash can never answer twice.
     const messageId = await this.tx(tenantId, async (c) => {
+      // Library files the employee chose: copy them into this conversation (same storage the inbox uses) and attach them.
+      const atts: AttachmentMeta[] = [];
+      if (result.media.length) {
+        const cvInfo = (await c.query(`SELECT ch.type, ch.provider FROM conversations cv JOIN channels ch ON ch.id = cv.channel_id WHERE cv.id = $1`, [conversationId])).rows[0];
+        if (cvInfo && this.registry.get(cvInfo.type, cvInfo.provider).capabilities.sendFiles) {
+          for (const mm of result.media) {
+            if (cvInfo.type === 'instagram' && !/^(image|video)\//.test(mm.mime)) continue; // Instagram cannot send documents
+            const f = (await c.query(
+              `INSERT INTO message_files (tenant_id, channel_id, conversation_id, name, mime, size, data)
+               SELECT a.tenant_id, cv.channel_id, cv.id, a.filename, a.mime, a.size, a.data FROM media_assets a, conversations cv WHERE a.id = $1 AND cv.id = $2 RETURNING id, name, mime, size`,
+              [mm.id, conversationId],
+            )).rows[0];
+            if (f) atts.push({ kind: f.mime.startsWith('image/') ? 'image' : f.mime.startsWith('video/') ? 'video' : 'document', name: f.name, mime: f.mime, size: f.size, fileId: f.id });
+          }
+        }
+      }
       const m = await c.query(
-        `INSERT INTO messages (tenant_id, channel_id, conversation_id, direction, sender_type, body, status, meta)
-         SELECT $1, channel_id, id, 'out', 'ai', $3, 'queued', $4 FROM conversations WHERE id = $2 RETURNING id`,
-        [tenantId, conversationId, result.reply, JSON.stringify({ ai: { employeeId: ctx.employeeId, model: result.usage?.model ?? null, tokens: result.usage?.totalTokens ?? 0, usedModel: result.usedModel, error: result.error?.code ?? null, decisions: result.decisions.map((d) => ({ type: d.type, decision: d.decision })), blocked: result.findings.filter((f) => f.severity === 'block').map((f) => f.code) } })],
+        `INSERT INTO messages (tenant_id, channel_id, conversation_id, direction, sender_type, body, attachments, status, meta)
+         SELECT $1, channel_id, id, 'out', 'ai', $3, $5, 'queued', $4 FROM conversations WHERE id = $2 RETURNING id`,
+        [tenantId, conversationId, result.reply, JSON.stringify({ ai: { employeeId: ctx.employeeId, model: result.usage?.model ?? null, tokens: result.usage?.totalTokens ?? 0, usedModel: result.usedModel, error: result.error?.code ?? null, decisions: result.decisions.map((d) => ({ type: d.type, decision: d.decision })), blocked: result.findings.filter((f) => f.severity === 'block').map((f) => f.code), media: atts.map((a) => a.name) } }), JSON.stringify(atts)],
       );
       await c.query(`UPDATE messages SET ai_state = 'done' WHERE id = ANY($1::uuid[])`, [ctx.ids]);
-      await c.query(`UPDATE conversations SET last_message_at = now(), last_message_preview = $2, employee_id = $3 WHERE id = $1`, [conversationId, preview(result.reply), ctx.employeeId]);
+      await c.query(`UPDATE conversations SET last_message_at = now(), last_message_preview = $2, employee_id = $3 WHERE id = $1`, [conversationId, preview(result.reply, atts), ctx.employeeId]);
       if (result.handoff) {
         await c.query(`UPDATE conversations SET handler = 'human', status = 'pending', handoff_reason = $2, handoff_at = now() WHERE id = $1 AND handler = 'ai'`, [conversationId, result.handoff.reason.slice(0, 300)]);
         await audit(c, tenantId, null, 'conversation.handoff', 'conversation', conversationId, { reason: result.handoff.reason, employeeId: ctx.employeeId });
@@ -564,6 +580,20 @@ export class ChannelManager {
       if (hc) this.app.workflows.fire(tenantId, 'conversation_handoff', { platform: hc.platform, conversationId, contactId: hc.contactId, channelId: hc.channelId, reason: result.handoff.reason, dedupe: `handoff:${conversationId}:${new Date(hc.at).getTime()}` });
     }
     await this.deliver(tenantId, messageId);
+  }
+
+  /** Recent posts of a connected Facebook Page / Instagram account, read with the channel's own token (never scraping). */
+  async importPosts(tenantId: string, channelId: string, limit: number) {
+    const ch = await this.tx(tenantId, (c) => this.load(c, channelId));
+    const connector = this.connectorOf(ch);
+    if ((ch.type !== 'messenger' && ch.type !== 'instagram') || !connector.listPosts) throw new AppError(400, 'posts_not_supported', 'Only a connected Facebook Page or Instagram account can be read for posts.');
+    if (ch.status !== 'connected' && ch.status !== 'awaiting_approval') throw new AppError(409, 'channel_not_connected', 'Connect this channel first.');
+    try {
+      return await connector.listPosts(this.context(ch), limit);
+    } catch (err) {
+      if (err instanceof ChannelError) throw new AppError(err.status >= 500 ? 502 : 400, err.code, err.message);
+      throw err;
+    }
   }
 
   // ───────────────────────── outbound ─────────────────────────

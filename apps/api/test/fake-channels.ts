@@ -147,6 +147,17 @@ export class FakeGraph extends FakeServer {
       this.subscriptions.push({ appId: p.split('/')[1]!, object: c.query.get('object') ?? '', callback: c.query.get('callback_url') ?? '', verify: c.query.get('verify_token') ?? '' });
       return { status: 200, body: { success: true } };
     }
+    const posts = p.match(/^\/(OWNPAGE\d|OWNIG1)\/(published_posts|media)$/);
+    if (posts && this.validTokens.has(bearer)) {
+      if (bearer.startsWith('OWN-PAGE2')) return { status: 400, body: { error: { message: '(#10) This endpoint requires the pages_read_engagement permission', code: 10 } } };
+      const n = Number(c.query.get('limit') ?? 25);
+      const list = [
+        { id: 'p1', message: 'مرحباً بكم في مقهى النيل! قهوتنا محمصة طازجة كل يوم ☕', created_time: '2026-11-20T10:00:00+0000', permalink_url: 'https://facebook.com/nile/posts/1', caption: 'Fresh roasted every day ☕', timestamp: '2026-11-20T10:00:00+0000', permalink: 'https://instagram.com/p/1' },
+        { id: 'p2', message: 'عرض الجمعة: كيكة الشوكولاتة مع القهوة', created_time: '2026-11-18T10:00:00+0000', permalink_url: 'https://facebook.com/nile/posts/2', caption: 'Friday special: chocolate cake with coffee', timestamp: '2026-11-18T10:00:00+0000', permalink: 'https://instagram.com/p/2' },
+        { id: 'p3', created_time: '2026-11-17T10:00:00+0000', permalink_url: 'https://facebook.com/nile/posts/3' },
+      ].slice(0, n);
+      return { status: 200, body: { data: list } };
+    }
     const own = p.match(/^\/(OWNPAGE\d)$/);
     if (own && this.validTokens.has(bearer)) return { status: 200, body: { id: own[1], name: `Own ${own[1]}`, ...(own[1] === 'OWNPAGE1' ? { instagram_business_account: { id: 'OWNIG1', username: 'own_ig' } } : {}) } };
     if (p === '/oauth/access_token') {

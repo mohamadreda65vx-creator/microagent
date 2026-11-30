@@ -304,3 +304,6 @@ export interface WfRun { id: string; mode: 'test' | 'live'; status: 'queued' | '
 export interface WfStep { seq: number; nodeId: string; nodeType: WfNodeType; status: 'ok' | 'error' | 'skipped' | 'waiting'; dryRun: boolean; input: Record<string, any>; output: Record<string, any>; error: string | null; startedAt: string }
 export interface WfTask { id: string; title: string; instructions: string; assigneeRole: string; status: string; outcome: string | null; note: string | null; dueAt: string | null; createdAt: string; workflowName: string; runId: string }
 export interface AppNotification { id: string; title: string; body: string; link: string | null; readAt: string | null; createdAt: string }
+
+export interface MediaAsset { id: string; employeeId: string | null; name: string; description: string; filename: string; mime: string; size: number; createdAt: string }
+export interface MediaList { items: MediaAsset[]; usedBytes: number; maxBytes: number; maxFileBytes: number; maxFiles: number }

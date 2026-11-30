@@ -115,6 +115,19 @@ export async function knowledgeRoutes(app: FastifyInstance): Promise<void> {
     });
   }
 
+  /** Read the latest posts of a connected Facebook Page / Instagram account through its own token. */
+  app.post('/knowledge/sources/:id/import', { preHandler: write }, async (req) => {
+    const { id } = idParam.parse(req.params);
+    const { channelId } = z.object({ channelId: z.uuid() }).parse(req.body);
+    const src = await loadSource(req, id);
+    if (src.type !== 'social') throw new AppError(400, 'content_not_supported', 'Only a social media source can import posts');
+    const posts = await app.channels.importPosts(req.auth!.tenantId!, channelId, src.postLimit);
+    if (!posts.length) throw new AppError(404, 'no_posts', 'No text posts were found on that account.');
+    await putContents(req.auth!.tenantId!, id, posts.map((p, i) => ({ ref: p.url ?? `post:${sha(p.text)}`, title: '', content: p.text, publishedAt: p.at, meta: { order: i, imported: true, channelId } })));
+    await app.tenantTx(req, (c) => audit(c, req.auth!.tenantId!, req.auth!.userId, 'knowledge_source.imported_posts', 'knowledge_source', id, { count: posts.length, channelId }));
+    return { stored: posts.length, withDates: posts.filter((p) => p.at).length };
+  });
+
   app.post('/knowledge/sources/:id/content', { preHandler: write }, async (req) => {
     const { id } = idParam.parse(req.params);
     const src = await loadSource(req, id);

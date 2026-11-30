@@ -33,7 +33,11 @@ export function effectiveStyle(e: EmployeeProfile, rules: EffectiveRule[]): Effe
  * matter for this message, the permission table). It is not one big stored prompt. Safety does NOT depend on this text:
  * every action and every reply is re-checked by the backend (policy engine + guards).
  */
-export function buildSystemPrompt(e: EmployeeProfile, rules: EffectiveRule[], facts: KnowledgeItem[], style: EffectiveStyle): string {
+export interface MediaRef { id: string; name: string; description: string; mime: string }
+
+const mediaKind = (m: string) => (m.startsWith('image/') ? 'image' : m.startsWith('video/') ? 'video' : 'file');
+
+export function buildSystemPrompt(e: EmployeeProfile, rules: EffectiveRule[], facts: KnowledgeItem[], style: EffectiveStyle, media: MediaRef[] = []): string {
   const perms = resolvePermissions(e.permissions);
   const tasks = e.tasks.map((t) => `- ${TASK_INFO[t as TaskKey]?.label ?? t}`).join('\n') || '- (none)';
   const behaviour = rules.filter((r) => r.category === 'behavior_update').map((r) => `- ${r.instruction}`);
@@ -60,7 +64,10 @@ export function buildSystemPrompt(e: EmployeeProfile, rules: EffectiveRule[], fa
     behaviour.length ? `\n## Behaviour rules from the owner\n${behaviour.join('\n')}` : '',
     workflow.length ? `\n## Workflow rules from the owner\n${workflow.join('\n')}` : '',
     `\n## Actions you may PROPOSE\nProposing is not doing: the platform decides. Never say an action is done unless it is allowed.\n${actions}`,
-    `\n## Output format\nReply with ONLY a JSON object: {"reply": "<message to the customer>", "actions": [{"type": "<action>", "params": {...}}]}. "actions" may be empty. No text outside the JSON.`,
+    media.length ? `\n## Files and images you can send\nThe business uploaded these. Send one by putting its id in "media" ONLY when the customer asks for it or it clearly answers the question (a menu, a price list, a product photo, a brochure). Send at most 3. Never describe or promise a file that is not in this list, and mention in your reply that you are sending it.\n${media.map((m) => `- ${m.id} | ${m.name} (${mediaKind(m.mime)})${m.description ? ` — ${m.description}` : ''}`).join('\n')}` : '',
+    media.length
+      ? `\n## Output format\nReply with ONLY a JSON object: {"reply": "<message to the customer>", "actions": [{"type": "<action>", "params": {...}}], "media": ["<file id>"]}. "actions" and "media" may be empty. No text outside the JSON.`
+      : `\n## Output format\nReply with ONLY a JSON object: {"reply": "<message to the customer>", "actions": [{"type": "<action>", "params": {...}}]}. "actions" may be empty. No text outside the JSON.`,
   ].filter(Boolean).join('\n');
 }
 

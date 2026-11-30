@@ -3,14 +3,15 @@ import { BookOpen, CheckCheck, FileUp, Globe, HelpCircle, Plus, Share2, Table2, 
 import { useState, type ReactNode } from 'react';
 import { api, uploadFile } from '../../lib/api';
 import { useAuth } from '../../lib/auth';
-import type { BusinessQuestion, KnowledgeItem, KnowledgeSource } from '../../lib/types';
+import type { BusinessQuestion, Channel, KnowledgeItem, KnowledgeSource } from '../../lib/types';
 import { Badge, Button, Card, EmptyState, ErrorState, FormError, Modal, SelectField, Skeleton, TextAreaField, TextField } from '../../components/ui/primitives';
 import { Tabs } from '../../components/ui/Tabs';
+import { MediaLibrary } from './MediaLibrary';
 import { useToast } from '../../components/ui/Toast';
 
 const TYPE_INFO = {
   website: { label: 'Website', icon: Globe, help: 'We read your public pages (menu, products, services, prices, contact).' },
-  social: { label: 'Social media', icon: Share2, help: 'Paste your recent posts. We analyze the latest 30 by default (you can change it).' },
+  social: { label: 'Social media', icon: Share2, help: 'Import the latest posts of your connected Facebook Page or Instagram, or paste posts. Facebook does not let anyone read a page from its link, so connect the page first.' },
   document: { label: 'PDF / Word / Excel', icon: FileUp, help: 'Upload a PDF, a Word file, or paste text.' },
   product_list: { label: 'Product list', icon: Table2, help: 'Excel or CSV with a name column and a price column. Read exactly as written, no AI guessing.' },
   business_info: { label: 'Business information', icon: Building, help: 'Opening hours, address, phone, delivery and payment, typed by you.' },
@@ -20,7 +21,7 @@ const STATUS_TONE = { unconfirmed: 'amber', confirmed: 'green', rejected: 'red',
 const fmt = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString(undefined, { dateStyle: 'medium' }) : '—');
 const priceText = (i: KnowledgeItem) => (typeof i.data.price === 'number' ? `${i.data.price}${i.data.currency ? ' ' + String(i.data.currency) : ''}` : '—');
 
-type Tab = 'questions' | 'facts' | 'sources';
+type Tab = 'questions' | 'facts' | 'sources' | 'files';
 
 export default function Knowledge() {
   const { can } = useAuth();
@@ -33,8 +34,8 @@ export default function Knowledge() {
         <h2 className="text-2xl font-semibold text-mist-900">Business Knowledge</h2>
         <p className="mt-1 text-[15px] text-mist-500">Teach your AI employees about your business. They only use facts you have confirmed, and they never invent prices or stock.</p>
       </div>
-      <Tabs<Tab> value={tab} onChange={setTab} tabs={[{ key: 'sources', label: 'Sources' }, { key: 'facts', label: 'Facts to review', badge: unconfirmed || undefined }, { key: 'questions', label: 'Questions for you', badge: summary.data?.openQuestions || undefined }]} />
-      {tab === 'sources' ? <Sources canWrite={can('knowledge:write')} /> : tab === 'facts' ? <Facts canWrite={can('knowledge:write')} /> : <Questions canWrite={can('knowledge:write')} />}
+      <Tabs<Tab> value={tab} onChange={setTab} tabs={[{ key: 'sources', label: 'Sources' }, { key: 'files', label: 'Files & images' }, { key: 'facts', label: 'Facts to review', badge: unconfirmed || undefined }, { key: 'questions', label: 'Questions for you', badge: summary.data?.openQuestions || undefined }]} />
+      {tab === 'sources' ? <Sources canWrite={can('knowledge:write')} /> : tab === 'files' ? <MediaLibrary canWrite={can('knowledge:write')} /> : tab === 'facts' ? <Facts canWrite={can('knowledge:write')} /> : <Questions canWrite={can('knowledge:write')} />}
     </div>
   );
 }
@@ -131,6 +132,13 @@ function Feed({ source, onDone }: { source: KnowledgeSource; onDone: () => void 
   const [text, setText] = useState('');
   const [file, setFile] = useState<File | null>(null);
   const [info, setInfo] = useState({ hours: '', address: '', phone: '', delivery: '', payment: '', notes: '' });
+  const channels = useQuery({ queryKey: ['channels'], queryFn: () => api<{ items: Channel[] }>('/channels'), enabled: source.type === 'social' });
+  const metaChannels = (channels.data?.items ?? []).filter((c) => (c.type === 'messenger' || c.type === 'instagram') && (c.status === 'connected' || c.status === 'awaiting_approval'));
+  const [channelId, setChannelId] = useState('');
+  const importPosts = useMutation({
+    mutationFn: () => api<{ stored: number }>(`/knowledge/sources/${source.id}/import`, { body: { channelId: channelId || metaChannels[0]?.id } }),
+    onSuccess: async (r) => { await refresh(); toast.success(`${r.stored} posts imported. Now press Analyze.`); onDone(); },
+  });
   const m = useMutation({
     mutationFn: async () => {
       if (source.type === 'business_info') return api(`/knowledge/sources/${source.id}/content`, { body: { fields: Object.fromEntries(Object.entries(info).filter(([, v]) => v.trim())) } });
@@ -144,7 +152,21 @@ function Feed({ source, onDone }: { source: KnowledgeSource; onDone: () => void 
   const canFile = source.type === 'document' || source.type === 'product_list';
   return (
     <form onSubmit={(e) => { e.preventDefault(); m.mutate(); }} className="space-y-4">
-      <FormError error={m.error} />
+      <FormError error={m.error ?? importPosts.error} />
+      {source.type === 'social' ? (
+        <div className="space-y-2 rounded-xl border border-mist-200 bg-mist-50 p-3.5">
+          <p className="text-sm font-medium text-mist-900">Import from a connected page</p>
+          {metaChannels.length ? (
+            <>
+              <SelectField label="Page or Instagram account" value={channelId || metaChannels[0]!.id} onChange={(e) => setChannelId(e.target.value)}>
+                {metaChannels.map((c) => <option key={c.id} value={c.id}>{c.name} ({c.type === 'instagram' ? 'Instagram' : 'Facebook'})</option>)}
+              </SelectField>
+              <p className="text-xs text-mist-500">Reads the latest {source.postLimit} text posts with the connection you already made (no scraping). The Page token needs the <code>pages_read_engagement</code> permission (Instagram: <code>instagram_basic</code>).</p>
+              <Button type="button" variant="secondary" loading={importPosts.isPending} onClick={() => importPosts.mutate()}>Import latest posts</Button>
+            </>
+          ) : <p className="text-[13px] text-mist-600">Connect your Facebook Page or Instagram in <strong>Channels</strong> first, then come back here. Or paste the posts below.</p>}
+        </div>
+      ) : null}
       {source.type === 'business_info' ? (
         <>
           <TextField label="Opening hours" value={info.hours} onChange={(e) => setInfo({ ...info, hours: e.target.value })} placeholder="Every day 9am to 11pm" />

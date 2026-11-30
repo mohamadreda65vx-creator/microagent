@@ -10,6 +10,7 @@ import {
   type ConnectResult,
   type HealthResult,
   type OutboundMessage,
+  type PostSummary,
   type SendResult,
   type StatusResult,
   type WebhookEvent,
@@ -153,7 +154,7 @@ function mapGraphError(e: unknown): unknown {
 export class MetaConnector implements Connector {
   readonly provider = 'meta' as const;
   readonly available = true;
-  readonly capabilities = { sendFiles: false, deliveryStatus: true, replyWindowHours: 24, maxTextLength: 1900 };
+  readonly capabilities = { sendFiles: true, deliveryStatus: true, replyWindowHours: 24, maxTextLength: 1900 };
 
   constructor(readonly type: Extract<ChannelType, 'messenger' | 'instagram'>, private readonly platform: MetaPlatform) {}
 
@@ -277,16 +278,58 @@ export class MetaConnector implements Connector {
   async send(ctx: ConnectorContext, out: OutboundMessage): Promise<SendResult> {
     const { pageId, pageToken } = ctx.creds;
     if (!pageId || !pageToken) throw new ChannelError('not_connected', 'This channel has no page token');
-    if (out.files.length) throw new ChannelError('attachments_not_supported', 'Sending files over Messenger/Instagram is not implemented yet', { retryable: false });
-    const r = await this.platform.guard(() =>
-      http<{ message_id?: string }>(this.platform.graph(`/${pageId}/messages`), {
-        method: 'POST',
-        headers: { authorization: `Bearer ${pageToken}` },
-        json: { recipient: { id: out.contactExternalId }, messaging_type: 'RESPONSE', message: { text: out.text } },
-        secrets: [pageToken],
-      }),
-    );
-    return { externalId: r.data?.message_id ?? null };
+    const guarded = <T>(fn: () => Promise<T>) => this.platform.guard(fn);
+    let lastId: string | null = null;
+    // Files first would delay the answer; text first means the customer always gets the words even if a file is refused.
+    if (out.text.trim() || !out.files.length) {
+      const r = await guarded(() =>
+        http<{ message_id?: string }>(this.platform.graph(`/${pageId}/messages`), {
+          method: 'POST',
+          headers: { authorization: `Bearer ${pageToken}` },
+          json: { recipient: { id: out.contactExternalId }, messaging_type: 'RESPONSE', message: { text: out.text } },
+          secrets: [pageToken],
+        }),
+      );
+      lastId = r.data?.message_id ?? null;
+    }
+    for (const f of out.files) {
+      const type = f.kind === 'image' ? 'image' : f.kind === 'video' ? 'video' : f.kind === 'audio' ? 'audio' : 'file';
+      if (this.type === 'instagram' && type === 'file') throw new ChannelError('attachments_not_supported', 'Instagram only accepts images, videos and audio files.', { retryable: false });
+      const form = new FormData();
+      form.set('recipient', JSON.stringify({ id: out.contactExternalId }));
+      form.set('messaging_type', 'RESPONSE');
+      form.set('message', JSON.stringify({ attachment: { type, payload: { is_reusable: false } } }));
+      form.set('filedata', new Blob([new Uint8Array(f.data)], { type: f.mime }), f.name);
+      const r = await guarded(() => http<{ message_id?: string }>(this.platform.graph(`/${pageId}/messages`), { method: 'POST', headers: { authorization: `Bearer ${pageToken}` }, form, timeoutMs: 30_000, secrets: [pageToken] }));
+      lastId = r.data?.message_id ?? lastId;
+    }
+    return { externalId: lastId };
+  }
+
+  async listPosts(ctx: ConnectorContext, limit: number): Promise<PostSummary[]> {
+    const { pageId, pageToken } = ctx.creds;
+    if (!pageToken || !pageId) throw new ChannelError('not_connected', 'This channel has no page token');
+    const igId = ctx.channel.externalAccountId;
+    const first = this.type === 'instagram'
+      ? `${this.platform.graph(`/${igId}/media`)}?${new URLSearchParams({ fields: 'caption,timestamp,permalink', limit: String(Math.min(limit, 50)) })}`
+      : `${this.platform.graph(`/${pageId}/published_posts`)}?${new URLSearchParams({ fields: 'message,created_time,permalink_url', limit: String(Math.min(limit, 50)) })}`;
+    const out: PostSummary[] = [];
+    let url: string | undefined = first;
+    for (let page = 0; url && out.length < limit && page < 6; page++) {
+      const u: string = url;
+      const r: { data: { data?: Array<{ message?: string; caption?: string; created_time?: string; timestamp?: string; permalink_url?: string; permalink?: string }>; paging?: { next?: string } } } = await this.platform
+        .guard(() => http(u, { headers: { authorization: `Bearer ${pageToken}` }, secrets: [pageToken] }).catch((e) => {
+          const code = (providerBody(e) as { error?: { code?: number } } | undefined)?.error?.code;
+          if (code === 10 || code === 200 || code === 299 || code === 100) throw new ChannelError('missing_permission', this.type === 'instagram' ? 'Meta did not allow reading the posts. The token needs the instagram_basic permission.' : 'Meta did not allow reading the posts. The token needs the pages_read_engagement permission (add it when you generate the Page token).', { status: 400, retryable: false });
+          throw e;
+        }));
+      for (const p of r.data.data ?? []) {
+        const text = String(p.message ?? p.caption ?? '').trim();
+        if (text) out.push({ text, url: p.permalink_url ?? p.permalink ?? null, at: p.created_time || p.timestamp ? new Date(String(p.created_time ?? p.timestamp)) : null });
+      }
+      url = r.data.paging?.next && r.data.paging.next.startsWith('https://') ? r.data.paging.next : undefined;
+    }
+    return out.slice(0, limit);
   }
 
   async profile(ctx: ConnectorContext, id: string): Promise<{ name?: string }> {

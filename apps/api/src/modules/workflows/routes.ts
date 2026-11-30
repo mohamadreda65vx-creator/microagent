@@ -4,6 +4,8 @@ import { audit } from '../../agent/employee.js';
 import { AppError, notFound } from '../../shared/errors.js';
 import { HANDLES, NODE_INFO, NODE_TYPES, STARTER_GRAPH, TRIGGER_KINDS, ACTION_KINDS, CONDITION_OPS, graphSchema, type Graph } from '../../workflows/graph.js';
 import { RUN_COLS } from '../../workflows/engine.js';
+import { generateWorkflow } from '../../workflows/ai-builder.js';
+import { AiError } from '../../ai/types.js';
 
 const idParam = z.object({ id: z.uuid() });
 const WF = `id, name, description, status, active_version_id AS "activeVersionId", latest_version AS "latestVersion", created_at AS "createdAt", updated_at AS "updatedAt"`;
@@ -91,6 +93,32 @@ export async function workflowRoutes(app: FastifyInstance): Promise<void> {
       }
       return { version, changed: version !== w.lv, issues: await E.validate(c, b.graph, id), liveVersionStillActive: w.status === 'active' };
     });
+  });
+
+
+  /** AI assistant: a sentence in, a DRAFT graph out. Never saves or activates; the person reviews it in the editor. */
+  app.post('/workflows/:id/ai-generate', { preHandler: manage }, async (req) => {
+    const { id } = idParam.parse(req.params);
+    const b = z.object({ prompt: z.string().trim().min(5).max(2000), graph: graphSchema.optional() }).strict().parse(req.body);
+    const ctx = await app.tenantTx(req, async (c) => {
+      if (!(await c.query('SELECT 1 FROM workflows WHERE id = $1', [id])).rows[0]) throw notFound('Workflow not found');
+      const emps = (await c.query(`SELECT id, name, COALESCE(job_title, '') AS "jobTitle", status FROM ai_employees ORDER BY created_at LIMIT 30`)).rows as Array<{ id: string; name: string; jobTitle: string; status: string }>;
+      const wfs = (await c.query(`SELECT w.id, w.name, (w.active_version_id IS NOT NULL) AS active FROM workflows w WHERE w.id <> $1 ORDER BY w.name LIMIT 30`, [id])).rows as Array<{ id: string; name: string; active: boolean }>;
+      return { emps, wfs };
+    });
+    const env = {
+      employees: new Map(ctx.emps.map((e) => [e.id, e.status])),
+      workflows: new Map(ctx.wfs.map((w) => [w.id, { active: w.active }])),
+      selfId: id, employeeList: ctx.emps, workflowList: ctx.wfs.map((w) => ({ id: w.id, name: w.name })),
+    };
+    try {
+      const r = await generateWorkflow(async (messages) => (await app.ai.complete({ tenantId: req.auth!.tenantId!, purpose: 'workflow' }, { model: app.ai.defaultModel, messages, temperature: 0.2, maxTokens: 3500, json: true })).text, b.prompt, env, b.graph ?? null);
+      await app.tenantTx(req, (c) => audit(c, req.auth!.tenantId!, req.auth!.userId, 'workflow.ai_draft', 'workflow', id, { nodes: r.graph.nodes.length }));
+      return r;
+    } catch (err) {
+      if (err instanceof AiError) throw new AppError(503, err.aiCode, err.message);
+      throw err;
+    }
   });
 
   app.post('/workflows/:id/validate', { preHandler: read }, async (req) => {

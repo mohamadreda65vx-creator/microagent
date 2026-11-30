@@ -1,7 +1,7 @@
 import { Background, Controls, MiniMap, ReactFlow, ReactFlowProvider, addEdge, useEdgesState, useNodesState, useReactFlow, type Connection, type Edge, type Node } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, History, ListChecks, Pause, Play, Rocket, Save, ShieldCheck, Trash2, X } from 'lucide-react';
+import { ArrowLeft, History, Sparkles, ListChecks, Pause, Play, Rocket, Save, ShieldCheck, Trash2, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { Badge, Button, ErrorState, FormError, Modal, SelectField, Skeleton, TextAreaField, TextField } from '../../../components/ui/primitives';
@@ -56,6 +56,7 @@ function Inner() {
   const [issues, setIssues] = useState<WfIssue[]>([]);
   const [panel, setPanel] = useState<'none' | 'issues' | 'versions' | 'runs'>('none');
   const [testOpen, setTestOpen] = useState(false);
+  const [aiOpen, setAiOpen] = useState(false);
   const [stepMarks, setStepMarks] = useState<Record<string, string>>({});
   const [err, setErr] = useState<unknown>(null);
 
@@ -146,6 +147,7 @@ function Inner() {
         <div className="min-w-0 pr-2"><p className="truncate text-sm font-semibold">{w.name}</p><p className="text-[11px] text-mist-400">Version {baseVersion}{dirty ? ' · unsaved changes' : ''}</p></div>
         <Badge tone={w.status === 'active' ? 'green' : w.status === 'paused' ? 'amber' : 'gray'}>{w.status}</Badge>
         <div className="ml-auto flex flex-wrap items-center gap-1.5">
+          {canEdit ? <Button size="sm" icon={Sparkles} onClick={() => setAiOpen(true)}>AI assistant</Button> : null}
           <Button size="sm" variant="secondary" icon={ShieldCheck} loading={check.isPending} onClick={() => check.mutate()}>Validate{errors ? ` (${errors})` : ''}</Button>
           <Button size="sm" variant="secondary" icon={Play} disabled={!canEdit} onClick={() => setTestOpen(true)}>Test run</Button>
           <Button size="sm" variant="secondary" icon={History} onClick={() => setPanel(panel === 'versions' ? 'none' : 'versions')}>Versions</Button>
@@ -207,6 +209,7 @@ function Inner() {
         ) : null}
       </div>
 
+      {aiOpen ? <AiModal id={id!} current={graph()} onClose={() => setAiOpen(false)} onApply={(g, ix) => { const r = toRf(g); setNodes(r.nodes); setEdges(r.edges); setIssues(ix); setSelected(null); setDirty(true); setStepMarks({}); setAiOpen(false); toast.success('Draft placed on the canvas. Review it, then Save.'); }} /> : null}
       {testOpen ? <TestModal id={id!} dirty={dirty} onSave={async () => { await save.mutateAsync(); }} onClose={() => setTestOpen(false)} onMarks={setStepMarks} /> : null}
     </div>
   );
@@ -301,6 +304,45 @@ function TestModal({ id, dirty, onSave, onClose, onMarks }: { id: string; dirty:
         <FormError error={run.error} />
         <Button loading={run.isPending} icon={Play} onClick={() => run.mutate()}>Run test</Button>
         {res ? <div className="space-y-2"><div className="flex items-center gap-2 text-sm"><Badge tone={res.run.status === 'completed' ? 'green' : 'red'}>{res.run.status}</Badge><span>{res.steps.length} steps</span></div>{res.run.error ? <p className="text-sm text-red-700">{res.run.error}</p> : null}<div className="max-h-80 overflow-y-auto"><StepLog steps={res.steps} /></div></div> : null}
+      </div>
+    </Modal>
+  );
+}
+
+const AI_EXAMPLES = [
+  'When a customer writes "price", tag them as interested, reply with a short thanks, and ask a manager to approve a follow-up',
+  'If a customer has not replied for 2 days after our message, send a gentle reminder; if the AI finds the message angry, hand off to a human',
+];
+
+function AiModal({ id, current, onApply, onClose }: { id: string; current: WfGraph; onApply: (g: WfGraph, issues: WfIssue[]) => void; onClose: () => void }) {
+  const [text, setText] = useState('');
+  const [keep, setKeep] = useState(current.nodes.length > 1);
+  const gen = useMutation({
+    mutationFn: () => api<{ graph: WfGraph; issues: WfIssue[]; explanation: string; unsupported: string[] }>(`/workflows/${id}/ai-generate`, { body: { prompt: text, ...(keep ? { graph: current } : {}) } }),
+  });
+  const r = gen.data;
+  const errs = r ? r.issues.filter((i) => i.level === 'error') : [];
+  return (
+    <Modal open onClose={onClose} title="AI assistant" description="Describe the workflow in your own words. The AI drafts it with the building blocks this platform really has. Nothing is saved until you press Save.">
+      <div className="space-y-3">
+        <TextAreaField label="What should the workflow do?" rows={4} value={text} onChange={(e) => setText(e.target.value)} placeholder={AI_EXAMPLES[0]} />
+        {current.nodes.length > 1 ? <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={keep} onChange={(e) => setKeep(e.target.checked)} /> Change the current workflow instead of starting over</label> : null}
+        <div className="flex flex-wrap gap-1.5">{AI_EXAMPLES.map((x) => <button key={x} type="button" className="rounded-full border px-2.5 py-1 text-left text-xs text-mist-600 hover:bg-mist-50" onClick={() => setText(x)}>{x.slice(0, 60)}…</button>)}</div>
+        <p className="text-xs text-mist-500">Available: messages, tags, statuses, notes, hand-off, AI employee steps, conditions, delays, team notifications, approval tasks, loops. Not available: Google Sheets, email, posting to social media, or calling other apps.</p>
+        <FormError error={gen.error} />
+        {r ? (
+          <div className="space-y-2 rounded-xl border bg-mist-50 p-3 text-sm">
+            <p>{r.explanation || 'Draft ready.'}</p>
+            <p className="text-xs text-mist-500">{r.graph.nodes.length} steps.{errs.length ? '' : ' It passed the validity check.'}</p>
+            {r.unsupported.length ? <div className="rounded-lg bg-amber-50 p-2 text-xs text-amber-900"><p className="font-semibold">Not possible here, so left out:</p><ul className="list-disc pl-4">{r.unsupported.map((u) => <li key={u}>{u}</li>)}</ul></div> : null}
+            {errs.length ? <div className="rounded-lg bg-red-50 p-2 text-xs text-red-800"><p className="font-semibold">Still has problems (you can fix them on the canvas):</p><ul className="list-disc pl-4">{errs.slice(0, 5).map((i, k) => <li key={k}>{i.message}</li>)}</ul></div> : null}
+          </div>
+        ) : null}
+        <div className="flex justify-end gap-2">
+          <Button variant="secondary" onClick={onClose}>Close</Button>
+          {r ? <Button onClick={() => onApply(r.graph, r.issues)}>Put on canvas</Button> : null}
+          <Button icon={Sparkles} loading={gen.isPending} disabled={text.trim().length < 5} onClick={() => gen.mutate()}>{r ? 'Generate again' : 'Generate'}</Button>
+        </div>
       </div>
     </Modal>
   );

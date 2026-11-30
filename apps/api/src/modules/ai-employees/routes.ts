@@ -6,13 +6,14 @@ import { ACTIONS, ACTION_TYPES, CHANNELS, DIALECTS, LANGUAGES, TASKS, TASK_INFO,
 import { EMPLOYEE_COLUMNS, audit, behaviourSnapshot, configFingerprint, loadEmployee, type EmployeeProfile } from '../../agent/employee.js';
 import { AppError, forbidden, notFound } from '../../shared/errors.js';
 import { can } from '../../shared/permissions.js';
+import { suggestProfile } from '../../discovery/profile.js';
 
 const idParam = z.object({ id: z.uuid() });
 const profileShape = {
   name: z.string().trim().min(1).max(80),
   jobTitle: z.string().trim().max(120),
-  description: z.string().trim().max(1000),
-  personality: z.string().trim().max(2000),
+  description: z.string().trim().max(20000),
+  personality: z.string().trim().max(20000),
   avatar: z.string().regex(/^[a-z]+-[0-9]{1,2}$/),
   language: z.enum(LANGUAGES),
   dialect: z.enum(DIALECTS),
@@ -161,6 +162,28 @@ export async function aiEmployeeRoutes(app: FastifyInstance): Promise<void> {
   }
 
   // ── status changes. Going live is gated by the simulation: it must have passed for THIS configuration.
+  /**
+   * Draft the employee's description + personality from what the business itself published (posts, website, confirmed facts).
+   * Nothing is saved: the owner reviews the draft in the form and saves it (or not).
+   */
+  app.post('/ai-employees/:id/suggest-profile', { preHandler: write }, async (req) => {
+    const { id } = idParam.parse(req.params);
+    const tenantId = req.auth!.tenantId!;
+    const material = await app.tenantTx(req, async (c) => {
+      const emp = (await c.query('SELECT name, job_title AS "jobTitle", model FROM ai_employees WHERE id = $1', [id])).rows[0];
+      if (!emp) throw notFound('AI employee not found');
+      const biz = (await c.query('SELECT name FROM tenants WHERE id = $1', [tenantId])).rows[0]?.name ?? 'the business';
+      const posts = (await c.query(`SELECT sc.content FROM source_contents sc JOIN knowledge_sources s ON s.id = sc.source_id WHERE s.type = 'social' ORDER BY sc.published_at DESC NULLS LAST, sc.fetched_at DESC LIMIT 40`)).rows.map((r: { content: string }) => r.content.slice(0, 700));
+      const pages = (await c.query(`SELECT sc.content FROM source_contents sc JOIN knowledge_sources s ON s.id = sc.source_id WHERE s.type IN ('website', 'document') ORDER BY sc.fetched_at DESC LIMIT 10`)).rows.map((r: { content: string }) => r.content.slice(0, 1500));
+      const facts = (await c.query(`SELECT kind, name FROM knowledge_items WHERE status = 'confirmed' ORDER BY created_at DESC LIMIT 60`)).rows.map((r: { kind: string; name: string }) => `${r.kind}: ${r.name}`);
+      return { emp, biz: biz as string, posts, pages, facts };
+    });
+    if (!material.posts.length && !material.pages.length && !material.facts.length) throw new AppError(400, 'no_material', 'Add a source first (your website, your posts, or a document) in Business Knowledge, then try again.');
+    const draft = await suggestProfile(app.ai, { tenantId, model: material.emp.model ?? undefined }, { businessName: material.biz, employeeName: material.emp.name, jobTitle: material.emp.jobTitle, posts: material.posts, pages: material.pages, facts: material.facts });
+    if (!draft.description && !draft.personality) throw new AppError(502, 'empty_draft', 'The AI could not write a draft from this material. Add more posts or pages and try again.');
+    return { ...draft, basedOn: { posts: material.posts.length, pages: material.pages.length, facts: material.facts.length } };
+  });
+
   app.post('/ai-employees/:id/status', { preHandler: write }, async (req) => {
     const { id } = idParam.parse(req.params);
     const { status } = statusBody.parse(req.body);

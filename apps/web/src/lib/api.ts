@@ -50,8 +50,9 @@ export async function api<T = unknown>(path: string, opts: Options = {}): Promis
 }
 
 /** Upload one file (multipart). The browser sets the boundary, so no Content-Type header here. */
-export async function uploadFile<T = unknown>(path: string, file: File): Promise<T> {
+export async function uploadFile<T = unknown>(path: string, file: File, fields: Record<string, string> = {}): Promise<T> {
   const form = new FormData();
+  for (const [k, v] of Object.entries(fields)) form.append(k, v); // text fields first so the server can read them with the file
   form.append('file', file);
   const res = await fetch(`/api/v1${path}`, { method: 'POST', body: form, credentials: 'same-origin' });
   const text = await res.text();

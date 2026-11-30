@@ -146,3 +146,14 @@ OpenRouter API key · SMTP account · VPS + domain/DNS access · Telegram bot to
 - A company can connect Messenger/Instagram with its OWN Meta app: App ID + App Secret + Page access token (like n8n). The server validates the token against the app (debug_token), checks permissions, registers the webhook on the customer's app automatically (per-channel URL `/api/v1/webhooks/channel/:key`, verify token derived from CHANNEL_SECRET_KEY, not stored) and verifies every webhook with THAT app's secret.
 - Isolation: events are only routed to channels of the same company that use the same app id. Same Page cannot be connected by two companies.
 - UI has a step-by-step guide. Tested against a local stand-in of the Graph API only (318/318 tests). NOT yet verified against real Meta. Open question to verify with a real Page: whether Meta delivers messages from the public (users without an app role) while the permission is at Standard Access; if not, `pages_messaging` needs Advanced Access (App Review) for that app.
+
+## Update: long descriptions, media library, AI workflow assistant, business learning (2026-11-30)
+Done and tested (334 API tests pass; web typecheck + build clean):
+- AI employee description / personality accept up to 20,000 characters (migration 0013).
+- Media library (migration 0014, `/media`): images, PDFs and other files up to 5 MB each. The AI employee may attach up to 3 library files to a reply; ids are validated against the tenant's library and only sent with a guard-approved reply. Messenger/Telegram/website send files; Instagram does not support documents.
+- Business knowledge: import recent posts through the customer's own connected Facebook Page / Instagram token (needs pages_read_engagement / instagram_basic) and website URLs; "Draft from my business" writes a suggested description/personality for review (never auto-saved).
+- Workflow Builder "AI assistant": `POST /workflows/:id/ai-generate`. The model can only use the existing node catalogue; the draft goes through the same validator (one automatic repair retry) and is placed on the canvas for review. It is never saved or activated automatically.
+Honest limits:
+- A Facebook page LINK cannot be scraped (login wall / terms). Only the connected-account import works.
+- There is NO Google Sheets, email, social-posting or HTTP node. The AI assistant reports such parts as "not possible here" instead of faking them.
+- Nothing here has been verified against real Meta / OpenRouter; new UI was type-checked and built but not visually inspected on the live site.

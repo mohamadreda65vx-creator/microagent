@@ -8,7 +8,7 @@ import { evaluateAction, type Decision } from './policy.js';
 import { asksForHuman, checkReply, detectAngry, numbersIn, safeReply, type GuardFinding, type SafeKind } from './guards.js';
 import { loadEmployee, loadRules, audit, type EmployeeProfile } from './employee.js';
 import { knowledgePercents, knowledgePrices, loadKnowledge, retrieve, retrieveMatched, type KnowledgeItem } from './knowledge.js';
-import { buildSystemPrompt, effectiveStyle } from './prompt.js';
+import { buildSystemPrompt, effectiveStyle, type MediaRef } from './prompt.js';
 import { detectLang, findPhone, type Lang } from './text.js';
 import type { EffectiveRule } from './effects.js';
 
@@ -35,6 +35,8 @@ export interface TurnResult {
   usedModel: boolean;
   usage: { totalTokens: number; costUsd: number | null; model: string } | null;
   facts: Array<{ id: string; kind: string; name: string }>;
+  /** Library files the employee chose to send with this reply (validated against the company's library). */
+  media: Array<{ id: string; name: string; mime: string }>;
   error?: { code: string; message: string };
 }
 
@@ -42,12 +44,14 @@ interface Plan {
   employee: EmployeeProfile;
   rules: EffectiveRule[];
   items: KnowledgeItem[];
+  media: MediaRef[];
 }
 
 async function loadPlan(c: Client, employeeId: string): Promise<Plan | null> {
   const employee = await loadEmployee(c, employeeId);
   if (!employee) return null;
-  return { employee, rules: await loadRules(c, employeeId), items: await loadKnowledge(c, employee) };
+  const media = (await c.query(`SELECT id, name, description, mime FROM media_assets WHERE employee_id IS NULL OR employee_id = $1 ORDER BY created_at DESC LIMIT 40`, [employeeId])).rows as MediaRef[];
+  return { employee, rules: await loadRules(c, employeeId), items: await loadKnowledge(c, employee), media };
 }
 
 function lastKnown(history: ChatMessage[], message: string) {
@@ -68,12 +72,12 @@ export async function runTurn(app: FastifyInstance, input: TurnInput): Promise<T
   const { tenantId } = input;
   const plan = await withTenant(app.pools.app, tenantId, (c) => loadPlan(c, input.employeeId));
   if (!plan) throw new Error('employee_not_found');
-  const { employee, rules, items } = plan;
+  const { employee, rules, items, media } = plan;
   const style = effectiveStyle(employee, rules);
   const lang: Lang = style.language === 'ar' ? 'ar' : style.language === 'en' ? 'en' : detectLang(input.message);
   const egyptian = style.dialect === 'egyptian';
   const known = lastKnown(input.history, input.message);
-  const result: TurnResult = { reply: '', modelReply: null, decisions: [], findings: [], handoff: null, usedModel: false, usage: null, facts: [] };
+  const result: TurnResult = { reply: '', modelReply: null, decisions: [], findings: [], handoff: null, usedModel: false, usage: null, facts: [], media: [] };
 
   const ctx = {
     tasks: employee.tasks,
@@ -101,7 +105,7 @@ export async function runTurn(app: FastifyInstance, input: TurnInput): Promise<T
   // 2. The model
   const facts = retrieve(items, `${input.history.slice(-4).map((m) => m.content).join(' ')} ${input.message}`);
   result.facts = facts.map((f) => ({ id: f.id, kind: f.kind, name: f.name }));
-  const system = buildSystemPrompt(employee, rules, facts, style);
+  const system = buildSystemPrompt(employee, rules, facts, style, media);
   const fit = fitConversation(system, [...input.history, { role: 'user', content: input.message }]);
   let text: string;
   try {
@@ -126,10 +130,12 @@ export async function runTurn(app: FastifyInstance, input: TurnInput): Promise<T
 
   let reply = text.trim();
   let proposed: Array<{ type: string; params: unknown }> = [];
+  let chosenMedia: string[] = [];
   try {
-    const j = extractJson(text) as { reply?: unknown; actions?: unknown };
+    const j = extractJson(text) as { reply?: unknown; actions?: unknown; media?: unknown };
     if (j && typeof j === 'object' && typeof j.reply === 'string') {
       reply = j.reply.trim();
+      if (Array.isArray(j.media)) chosenMedia = [...new Set(j.media.filter((x): x is string => typeof x === 'string'))].slice(0, 3);
       if (Array.isArray(j.actions)) proposed = j.actions.slice(0, 5).filter((a): a is { type: string; params: unknown } => !!a && typeof (a as { type?: unknown }).type === 'string');
     }
   } catch {
@@ -170,6 +176,8 @@ export async function runTurn(app: FastifyInstance, input: TurnInput): Promise<T
   else if (invalid) { kind = 'missing_field'; field = invalid.reasons.find((r) => r.code === 'missing_required_field')?.field ?? 'phone'; }
   else if (pending) kind = 'approval_pending';
   result.reply = kind ? safeReply(kind, lang, egyptian, field) : reply || safeReply('invalid_request', lang, egyptian);
+  // Files are only sent with the model's own (guard-approved) reply, and only ids that really exist in this company's library.
+  if (!kind && !result.handoff) result.media = chosenMedia.map((id) => media.find((m) => m.id === id)).filter((m): m is MediaRef => !!m).map((m) => ({ id: m.id, name: m.name, mime: m.mime }));
 
   await persist(app, input, result);
   return result;

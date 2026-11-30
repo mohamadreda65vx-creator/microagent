@@ -26,6 +26,14 @@ export function ProfileTab({ e }: { e: AiEmployeeDetail }) {
     },
   });
   const set = <K extends keyof typeof f>(k: K, v: (typeof f)[K]) => setF((x) => ({ ...x, [k]: v }));
+  const [draftNote, setDraftNote] = useState<string | null>(null);
+  const draft = useMutation({
+    mutationFn: () => api<{ description: string; personality: string; topics: string[]; language: 'ar' | 'en' | 'auto'; dialect: string; basedOn: { posts: number; pages: number; facts: number } }>(`/ai-employees/${e.id}/suggest-profile`, { body: {} }),
+    onSuccess: (r) => {
+      setF((x) => ({ ...x, description: r.description || x.description, personality: r.personality || x.personality, language: r.language, dialect: r.dialect }));
+      setDraftNote(`Draft written from ${r.basedOn.posts} posts, ${r.basedOn.pages} pages and ${r.basedOn.facts} confirmed facts${r.topics.length ? ` (topics: ${r.topics.join(', ')})` : ''}. Read it, fix anything wrong, then press Save. Nothing is saved yet.`);
+    },
+  });
 
   return (
     <Card className="space-y-5 p-6">
@@ -44,8 +52,18 @@ export function ProfileTab({ e }: { e: AiEmployeeDetail }) {
         <TextField label="Name" value={f.name} maxLength={80} disabled={!canWrite} onChange={(x) => set('name', x.target.value)} />
         <TextField label="Role / job title" value={f.jobTitle} maxLength={120} disabled={!canWrite} onChange={(x) => set('jobTitle', x.target.value)} placeholder="e.g. Customer support agent" />
       </div>
-      <TextAreaField label="Description" value={f.description} maxLength={1000} disabled={!canWrite} onChange={(x) => set('description', x.target.value)} placeholder="What does this employee do for your business?" />
-      <TextAreaField label="Personality" hint="How should it sound? e.g. warm, patient, to the point." value={f.personality} maxLength={2000} disabled={!canWrite} onChange={(x) => set('personality', x.target.value)} />
+      {canWrite ? (
+        <div className="rounded-xl border border-burgundy-100 bg-burgundy-50/40 p-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p className="text-[13px] text-mist-700"><strong>Let AI write the first draft.</strong> It reads what your business published (posts, website, confirmed facts in Business Knowledge) and drafts the instructions, personality and dialect. It overwrites the fields below only on screen; you decide what to save.</p>
+            <Button type="button" variant="secondary" loading={draft.isPending} onClick={() => { if (!f.description.trim() || confirm('Replace the current description and personality on screen with an AI draft?')) draft.mutate(); }}>Draft from my business</Button>
+          </div>
+          <FormError error={draft.error} />
+          {draftNote ? <p role="status" className="mt-2 text-[13px] text-emerald-800">{draftNote}</p> : null}
+        </div>
+      ) : null}
+      <TextAreaField label="Description & instructions" hint={`Tell it exactly what to do: its job, how to talk to customers, what to offer, what never to do. Long instructions are fine. ${f.description.length.toLocaleString()} / 20,000`} rows={14} className="min-h-56 resize-y" value={f.description} maxLength={20000} disabled={!canWrite} onChange={(x) => set('description', x.target.value)} placeholder="What does this employee do for your business? Write as much detail as you need." />
+      <TextAreaField label="Personality" hint={`How should it sound? e.g. warm, patient, to the point. ${f.personality.length.toLocaleString()} / 20,000`} rows={7} className="min-h-32 resize-y" value={f.personality} maxLength={20000} disabled={!canWrite} onChange={(x) => set('personality', x.target.value)} />
       <div className="grid gap-4 sm:grid-cols-2">
         <SelectField label="Language" value={f.language} disabled={!canWrite} onChange={(x) => set('language', x.target.value as typeof f.language)}>
           <option value="auto">Same as the customer</option>
