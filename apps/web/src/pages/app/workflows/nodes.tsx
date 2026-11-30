@@ -1,10 +1,10 @@
 import { Handle, Position, type NodeProps } from '@xyflow/react';
 import clsx from 'clsx';
-import { Bell, Bot, Clock, GitBranch, Layers, Play, Repeat, UserCheck, Zap, type LucideIcon } from 'lucide-react';
+import { Bell, Bot, Clock, Globe, GitBranch, Layers, Play, Repeat, Send, UserCheck, Zap, type LucideIcon } from 'lucide-react';
 import type { WfNodeType } from '../../../lib/types';
 
 export const HANDLES: Record<WfNodeType, string[]> = {
-  trigger: ['out'], ai_agent: ['out'], action: ['out'], condition: ['true', 'false'], delay: ['out'], notification: ['out'], human_task: ['approved', 'rejected', 'timeout'], loop: ['body', 'done'], subprocess: ['out'],
+  trigger: ['out'], ai_agent: ['out'], action: ['out'], condition: ['true', 'false'], delay: ['out'], notification: ['out'], human_task: ['approved', 'rejected', 'timeout'], loop: ['body', 'done'], subprocess: ['out'], http_request: ['out', 'error'], channel_message: ['out', 'error'],
 };
 export const CATALOG: Array<{ type: WfNodeType; label: string; icon: LucideIcon; text: string; tone: string; defaults: Record<string, any> }> = [
   { type: 'trigger', label: 'Trigger', icon: Zap, text: 'Starts the workflow', tone: 'bg-amber-100 text-amber-800', defaults: { kind: 'message_received' } },
@@ -16,12 +16,14 @@ export const CATALOG: Array<{ type: WfNodeType; label: string; icon: LucideIcon;
   { type: 'human_task', label: 'Human Task', icon: UserCheck, text: 'Wait for approval', tone: 'bg-violet-100 text-violet-800', defaults: { title: '', instructions: '', assigneeRole: 'manager' } },
   { type: 'loop', label: 'Loop', icon: Repeat, text: 'Repeat steps', tone: 'bg-teal-100 text-teal-800', defaults: { source: 'count', count: 3 } },
   { type: 'subprocess', label: 'Subprocess', icon: Layers, text: 'Run another workflow', tone: 'bg-rose-100 text-rose-800', defaults: {} },
+  { type: 'http_request', label: 'HTTP Request', icon: Globe, text: 'Call any web API / webhook', tone: 'bg-indigo-100 text-indigo-800', defaults: { method: 'POST', url: 'https://', outputVar: 'response' } },
+  { type: 'channel_message', label: 'Send to number / group', icon: Send, text: 'WhatsApp / Telegram to you or your team', tone: 'bg-lime-100 text-lime-800', defaults: { to: '', text: '' } },
 ];
 export const META = Object.fromEntries(CATALOG.map((c) => [c.type, c])) as Record<WfNodeType, (typeof CATALOG)[number]>;
 
 export function summary(type: WfNodeType, d: Record<string, any>): string {
   switch (type) {
-    case 'trigger': return ({ manual: 'Manual / test only', message_received: 'Customer message received', conversation_handoff: 'Conversation handed to a person', customer_status_changed: `Customer status changed${d.toStatus ? ` to ${d.toStatus}` : ''}` } as Record<string, string>)[d.kind] ?? 'Choose when it starts';
+    case 'trigger': return ({ manual: 'Manual / test only', message_received: 'Customer message received', conversation_handoff: 'Conversation handed to a person', customer_status_changed: `Customer status changed${d.toStatus ? ` to ${d.toStatus}` : ''}`, new_contact: 'A new customer writes for the first time' } as Record<string, string>)[d.kind] ?? 'Choose when it starts';
     case 'ai_agent': return d.prompt ? `${d.mode === 'choice' ? 'Choose' : 'Write'}: ${d.prompt}` : 'Not set up';
     case 'action': return d.kind ? String(d.kind).replace(/_/g, ' ') + (d.tag ? `: ${d.tag}` : d.status ? `: ${d.status}` : '') : 'Choose an action';
     case 'condition': return d.rules?.length ? `${d.rules.length} rule${d.rules.length > 1 ? 's' : ''} (${d.match})` : 'No rules';
@@ -30,12 +32,14 @@ export function summary(type: WfNodeType, d: Record<string, any>): string {
     case 'human_task': return d.title || 'No title';
     case 'loop': return d.source === 'list' ? `Each item of ${d.listVar || '…'}` : `${d.count ?? '?'} times`;
     case 'subprocess': return d.workflowId ? 'Runs a workflow' : 'Pick a workflow';
+    case 'http_request': return d.url && d.url !== 'https://' ? `${d.method ?? 'GET'} ${String(d.url).replace(/^https?:\/\//, '')}` : 'Not set up';
+    case 'channel_message': return d.to ? `To ${d.to}: ${d.text ?? ''}` : 'Not set up';
   }
 }
 
 export interface NodeData extends Record<string, unknown> { kind: WfNodeType; config: Record<string, any>; issue?: 'error' | 'warning' | null; running?: string | null }
 
-/** One component for all nine node types: header, one-line summary, an input on the left and one labelled output per branch on the right. */
+/** One component for all node types: header, one-line summary, an input on the left and one labelled output per branch on the right. */
 export function WfNode({ data, selected }: NodeProps) {
   const d = data as NodeData;
   const m = META[d.kind];

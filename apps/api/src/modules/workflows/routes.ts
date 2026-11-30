@@ -104,11 +104,13 @@ export async function workflowRoutes(app: FastifyInstance): Promise<void> {
       if (!(await c.query('SELECT 1 FROM workflows WHERE id = $1', [id])).rows[0]) throw notFound('Workflow not found');
       const emps = (await c.query(`SELECT id, name, COALESCE(job_title, '') AS "jobTitle", status FROM ai_employees ORDER BY created_at LIMIT 30`)).rows as Array<{ id: string; name: string; jobTitle: string; status: string }>;
       const wfs = (await c.query(`SELECT w.id, w.name, (w.active_version_id IS NOT NULL) AS active FROM workflows w WHERE w.id <> $1 ORDER BY w.name LIMIT 30`, [id])).rows as Array<{ id: string; name: string; active: boolean }>;
-      return { emps, wfs };
+      const chs = (await c.query(`SELECT id, name, type, status FROM channels ORDER BY created_at LIMIT 30`)).rows as Array<{ id: string; name: string; type: string; status: string }>;
+      return { emps, wfs, chs };
     });
     const env = {
       employees: new Map(ctx.emps.map((e) => [e.id, e.status])),
       workflows: new Map(ctx.wfs.map((w) => [w.id, { active: w.active }])),
+      channels: new Map(ctx.chs.map((x) => [x.id, { type: x.type, status: x.status }])), channelList: ctx.chs,
       selfId: id, employeeList: ctx.emps, workflowList: ctx.wfs.map((w) => ({ id: w.id, name: w.name })),
     };
     try {

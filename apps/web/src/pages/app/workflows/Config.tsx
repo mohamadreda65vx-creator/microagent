@@ -1,13 +1,13 @@
 import { Plus, Trash2 } from 'lucide-react';
 import { SelectField, TextAreaField, TextField, Button } from '../../../components/ui/primitives';
-import type { AiEmployee, WfNodeType } from '../../../lib/types';
+import type { AiEmployee, Channel, WfNodeType } from '../../../lib/types';
 
 type D = Record<string, any>;
 const PLATFORMS = ['telegram', 'whatsapp', 'messenger', 'instagram', 'website'];
 const OPS = ['equals', 'not_equals', 'contains', 'not_contains', 'starts_with', 'gt', 'lt', 'exists', 'not_exists'];
 
 /** Settings form for the selected node. Every field maps 1:1 to the backend's strict schema. */
-export function NodeConfig({ type, data, set, employees, workflows, readOnly }: { type: WfNodeType; data: D; set: (d: D) => void; employees: AiEmployee[]; workflows: Array<{ id: string; name: string }>; readOnly: boolean }) {
+export function NodeConfig({ type, data, set, employees, workflows, channels = [], readOnly }: { type: WfNodeType; data: D; set: (d: D) => void; employees: AiEmployee[]; workflows: Array<{ id: string; name: string }>; channels?: Channel[]; readOnly: boolean }) {
   const up = (patch: D) => {
     const next = { ...data, ...patch };
     for (const k of Object.keys(next)) if (next[k] === undefined || next[k] === '') delete next[k];
@@ -22,6 +22,7 @@ export function NodeConfig({ type, data, set, employees, workflows, readOnly }: 
             <option value="message_received">A customer message arrives</option>
             <option value="conversation_handoff">A conversation is handed to a person</option>
             <option value="customer_status_changed">A customer's status changes</option>
+            <option value="new_contact">A new customer writes for the first time</option>
             <option value="manual">Manual / test only</option>
           </SelectField>
           {data.kind === 'message_received' ? (
@@ -124,5 +125,46 @@ export function NodeConfig({ type, data, set, employees, workflows, readOnly }: 
           <p className="text-xs text-mist-500">It must be active. Up to 3 levels, no cycles.</p>
         </div>
       );
+    case 'http_request': {
+      const headers: Array<{ name: string; value: string }> = data.headers ?? [];
+      const setHeader = (i: number, p: Partial<{ name: string; value: string }>) => up({ headers: headers.map((h, j) => (j === i ? { ...h, ...p } : h)) });
+      const hasBody = !['GET', 'DELETE'].includes(data.method ?? 'POST');
+      return (
+        <div className="space-y-3">
+          <div className="grid grid-cols-3 gap-2">
+            <SelectField label="Method" value={data.method ?? 'POST'} onChange={(e) => up({ method: e.target.value })} {...f}>{['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].map((m) => <option key={m}>{m}</option>)}</SelectField>
+            <div className="col-span-2"><TextField label="Address (URL)" hint="https://… Placeholders like {{customer.name}} work." value={data.url ?? ''} onChange={(e) => up({ url: e.target.value })} {...f} /></div>
+          </div>
+          <div className="space-y-2">
+            <p className="text-sm font-medium text-mist-800">Headers</p>
+            {headers.map((h, i) => (
+              <div key={i} className="grid grid-cols-[1fr_1fr_auto] items-end gap-2">
+                <TextField label="Name" value={h.name} onChange={(e) => setHeader(i, { name: e.target.value })} {...f} />
+                <TextField label="Value" value={h.value} onChange={(e) => setHeader(i, { value: e.target.value })} {...f} />
+                {!readOnly ? <Button variant="ghost" size="sm" icon={Trash2} aria-label="Remove header" onClick={() => up({ headers: headers.filter((_, j) => j !== i) })} /> : null}
+              </div>
+            ))}
+            {!readOnly && headers.length < 10 ? <Button variant="secondary" size="sm" icon={Plus} onClick={() => up({ headers: [...headers, { name: '', value: '' }] })}>Add header</Button> : null}
+          </div>
+          {hasBody ? <TextAreaField label="Body" hint={'Usually JSON, e.g. {"name":"{{customer.name}}","message":"{{trigger.message.text}}"}'} rows={5} value={data.body ?? ''} onChange={(e) => up({ body: e.target.value })} {...f} /> : null}
+          <TextField label="Save the answer as" hint="Use later as {{vars.name.body}} or {{vars.name.status}}" value={data.outputVar ?? ''} onChange={(e) => up({ outputVar: e.target.value })} {...f} />
+          <p className="text-xs text-mist-500">Connect "error" to what should happen if the call fails (otherwise the run stops with an error). Test runs only send GET requests. Keys typed in headers are visible to people who can edit workflows.</p>
+        </div>
+      );
+    }
+    case 'channel_message': {
+      const usable = channels.filter((c) => c.type === 'whatsapp' || c.type === 'telegram');
+      return (
+        <div className="space-y-3">
+          <SelectField label="Send through" value={data.channelId ?? ''} onChange={(e) => up({ channelId: e.target.value })} {...f}>
+            <option value="">Choose a WhatsApp or Telegram channel…</option>{usable.map((c) => <option key={c.id} value={c.id}>{c.name} ({c.type}{c.status !== 'connected' ? `, ${c.status}` : ''})</option>)}
+          </SelectField>
+          {usable.length === 0 ? <p className="text-xs text-amber-700">Connect a WhatsApp or Telegram channel first (Channels page).</p> : null}
+          <TextField label="Send to" hint="Your number with country code (e.g. 201001234567), a WhatsApp group id (…@g.us) or a Telegram chat id. Fixed value: it cannot message customers." value={data.to ?? ''} onChange={(e) => up({ to: e.target.value })} {...f} />
+          <TextAreaField label="Message" hint="You can add the customer's data: {{customer.name}}, {{customer.phone}}, {{trigger.message.text}}…" rows={5} value={data.text ?? ''} onChange={(e) => up({ text: e.target.value })} {...f} />
+          <p className="text-xs text-mist-500">Connect "error" to a notification if you want to know when it could not be sent.</p>
+        </div>
+      );
+    }
   }
 }

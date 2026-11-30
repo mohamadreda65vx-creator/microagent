@@ -157,3 +157,13 @@ Honest limits:
 - A Facebook page LINK cannot be scraped (login wall / terms). Only the connected-account import works.
 - There is NO Google Sheets, email, social-posting or HTTP node. The AI assistant reports such parts as "not possible here" instead of faking them.
 - Nothing here has been verified against real Meta / OpenRouter; new UI was type-checked and built but not visually inspected on the live site.
+
+## Update: integrations, HTTP node, reply speed, JSON-leak fix (2026-12-01)
+Done and tested (343 API tests; web typecheck + build clean):
+- BUG FIXED: a cut-off model answer (`{"reply": "...",`) was shown to the customer as raw JSON. `readModelAnswer` now repairs it; if nothing is readable the safe "I will check with the team" message is used. Raw JSON never reaches a customer. Model output limit raised 700 → 1200 tokens.
+- Reply speed per channel (`channels.reply_delay_seconds`, 0–1800 s, migrations 0015/0016). Messages that arrive during the wait are answered together in one reply. Restart-safe (still-pending messages are recovered).
+- Workflow node "HTTP Request" (GET/POST/PUT/PATCH/DELETE, headers, body with {{placeholders}}, answer saved as {{vars.x.body}}). SSRF-protected (no private/metadata addresses, DNS checked at connect, no redirects, 256 KB cap, 30 s max). "error" output. Test runs only send GET.
+- Workflow node "Send to number / group": sends text through a connected WhatsApp or Telegram channel to a FIXED number / WhatsApp group id / Telegram chat id (alerts to the owner or team with the customer's data). Cannot message customers (recipient is fixed text, no templates).
+- New trigger "A new customer writes for the first time" (`new_contact`).
+- AI workflow assistant knows the new nodes and the tenant's real channels; for Google Sheets etc. it uses http_request with a clearly marked placeholder URL and lists what the user must fill in.
+Honest limits: no native Google Sheets / email / Slack nodes (HTTP request is the bridge, the user supplies the address/key); header keys are stored in the workflow JSON (visible to editors); WhatsApp group ids must be known by the user; nothing verified against real Evolution / Meta; Messenger/Instagram cannot send to a fixed recipient.

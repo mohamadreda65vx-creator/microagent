@@ -40,11 +40,12 @@ export interface ChannelRecord {
   config: Record<string, unknown>;
   employeeId: string | null;
   autoReply: boolean;
+  replyDelaySeconds: number;
   credentialsEnc: string | null;
 }
 
 const CHANNEL_COLS = `id, tenant_id AS "tenantId", type, provider, name, status, public_key AS "publicKey", external_account_id AS "externalAccountId",
-  config, employee_id AS "employeeId", auto_reply AS "autoReply", credentials_enc AS "credentialsEnc"`;
+  config, employee_id AS "employeeId", auto_reply AS "autoReply", reply_delay_seconds AS "replyDelaySeconds", credentials_enc AS "credentialsEnc"`;
 
 const preview = (t: string, atts: AttachmentMeta[] = []) => (t.trim() ? t.trim() : atts.length ? `📎 ${atts[0]!.kind}` : '').replace(/\s+/g, ' ').slice(0, 140);
 
@@ -57,6 +58,8 @@ export class ChannelManager {
   private readonly chains = new Map<string, Promise<void>>();
   private readonly inflight = new Set<Promise<unknown>>();
   private timers: NodeJS.Timeout[] = [];
+  private readonly sleepers = new Map<NodeJS.Timeout, () => void>();
+  private stopped = false;
 
   constructor(private readonly app: FastifyInstance) {
     this.registry = new ConnectorRegistry(app.config);
@@ -475,11 +478,12 @@ export class ChannelManager {
            health_status = CASE WHEN status = 'awaiting_approval' THEN 'healthy' ELSE health_status END WHERE id = $1`,
         [ch.id],
       );
-      return { duplicate: false as const, conversationId: cv.id as string, messageId: ins.rows[0].id as string, aiPending: aiState === 'pending', needsProfile: contact.created && !contact.name, contactId: contact.id as string };
+      return { duplicate: false as const, conversationId: cv.id as string, messageId: ins.rows[0].id as string, aiPending: aiState === 'pending', needsProfile: contact.created && !contact.name, isNew: !!contact.created, contactId: contact.id as string };
     });
     if (res.duplicate) return { duplicate: true };
     if (res.needsProfile) void this.track(this.fetchProfile(tenantId, ch, res.contactId, m.contactExternalId));
-    if (res.aiPending) this.enqueueAi(tenantId, res.conversationId);
+    if (res.aiPending) this.enqueueAi(tenantId, res.conversationId, ch.replyDelaySeconds ?? 0);
+    if (res.isNew) this.app.workflows.fire(tenantId, 'new_contact', { platform: ch.type, conversationId: res.conversationId, contactId: res.contactId, channelId: ch.id, text: m.text, dedupe: `new_contact:${res.contactId}` });
     if (!isOptOut(m.text)) this.app.workflows.fire(tenantId, 'message_received', { platform: ch.type, conversationId: res.conversationId, contactId: res.contactId, channelId: ch.id, text: m.text, dedupe: `msg:${res.messageId}` });
     return { duplicate: false, conversationId: res.conversationId, messageId: res.messageId };
   }
@@ -497,10 +501,12 @@ export class ChannelManager {
 
   // ───────────────────────── AI replies ─────────────────────────
 
-  enqueueAi(tenantId: string, conversationId: string): void {
+  enqueueAi(tenantId: string, conversationId: string, delaySeconds = 0): void {
     const prev = this.chains.get(conversationId) ?? Promise.resolve();
+    // The wait happens before the turn, so messages that arrive during it are answered together in ONE reply.
     const next = prev
-      .then(() => this.processAi(tenantId, conversationId))
+      .then(() => (delaySeconds > 0 ? new Promise<void>((r) => { const t = setTimeout(() => { this.sleepers.delete(t); r(); }, delaySeconds * 1000); this.sleepers.set(t, r); }) : undefined))
+      .then(() => (this.stopped ? undefined : this.processAi(tenantId, conversationId)))
       .catch((e) => this.app.log.error({ err: e, conversationId }, 'AI reply failed'))
       .finally(() => { if (this.chains.get(conversationId) === next) this.chains.delete(conversationId); });
     this.chains.set(conversationId, next);
@@ -580,6 +586,23 @@ export class ChannelManager {
       if (hc) this.app.workflows.fire(tenantId, 'conversation_handoff', { platform: hc.platform, conversationId, contactId: hc.contactId, channelId: hc.channelId, reason: result.handoff.reason, dedupe: `handoff:${conversationId}:${new Date(hc.at).getTime()}` });
     }
     await this.deliver(tenantId, messageId);
+  }
+
+  /**
+   * Sends a text to a FIXED recipient (the owner, a team group) through a connected WhatsApp / Telegram channel.
+   * Used by workflows. Not stored in any inbox. Messenger/Instagram are excluded: they can only answer customers who wrote first.
+   */
+  async sendExternal(tenantId: string, channelId: string, to: string, text: string): Promise<{ externalId: string | null }> {
+    const ch = await this.tx(tenantId, (c) => this.load(c, channelId).catch(() => null));
+    if (!ch) throw new Error('The channel no longer exists.');
+    if (!['whatsapp', 'telegram'].includes(ch.type)) throw new Error('Only WhatsApp and Telegram channels can send to a fixed recipient.');
+    if (ch.status !== 'connected') throw new Error(`The ${PLATFORM_LABEL[ch.type as ChannelType]} channel is ${ch.status}. Reconnect it first.`);
+    try {
+      const res = await this.connectorOf(ch).send(this.context(ch), { contactExternalId: to, text, files: [] });
+      return { externalId: res.externalId ?? null };
+    } catch (e) {
+      throw new Error(e instanceof ChannelError ? e.message : 'Sending failed.');
+    }
   }
 
   /** Recent posts of a connected Facebook Page / Instagram account, read with the channel's own token (never scraping). */
@@ -727,7 +750,7 @@ export class ChannelManager {
     const due = await this.app.pools.app.query('SELECT * FROM worker_due_retries(50)');
     for (const r of due.rows) { await this.deliver(r.tenant_id, r.message_id).catch(() => undefined); out.retried++; }
     const pend = await this.app.pools.app.query('SELECT * FROM worker_pending_ai(20, $1)', [30]);
-    for (const r of pend.rows) { this.enqueueAi(r.tenant_id, r.conversation_id); out.recovered++; }
+    for (const r of pend.rows) { if (this.chains.has(r.conversation_id)) continue; /* already scheduled here (maybe waiting out its reply delay) */ this.enqueueAi(r.tenant_id, r.conversation_id); out.recovered++; }
     if (opts.health !== false) {
       const h = await this.app.pools.app.query('SELECT * FROM worker_health_due(20, 60)');
       for (const r of h.rows) { await this.checkHealth(r.tenant_id, r.channel_id).catch(() => undefined); out.checked++; }
@@ -737,6 +760,7 @@ export class ChannelManager {
 
   start(): void {
     if (this.timers.length) return;
+    this.stopped = false;
     const run = (fn: () => Promise<unknown>) => () => void fn().catch((e) => this.app.log.error({ err: e }, 'channel worker error'));
     this.timers.push(setInterval(run(() => this.tick({ health: false })), 10_000), setInterval(run(() => this.tick()), 60_000));
     for (const t of this.timers) t.unref();
@@ -744,6 +768,9 @@ export class ChannelManager {
 
   stop(): void {
     for (const t of this.timers) clearInterval(t);
+    this.stopped = true; // replies still waiting out their delay stay 'pending' and are picked up after the next start
+    for (const [t, wake] of this.sleepers) { clearTimeout(t); wake(); }
+    this.sleepers.clear();
     this.timers = [];
   }
 

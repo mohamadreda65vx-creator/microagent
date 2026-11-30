@@ -186,6 +186,7 @@ function ChannelCard({ channel: c, manage, onSetup, onDetails, onRemove }: { cha
           <input type="checkbox" className="size-4 accent-burgundy-700" checked={c.autoReply} disabled={!manage || patch.isPending} onChange={(e) => patch.mutate({ autoReply: e.target.checked })} />
           Auto-reply
         </label>
+        <ReplySpeed value={c.replyDelaySeconds ?? 0} disabled={!manage || patch.isPending} onChange={(v) => patch.mutate({ replyDelaySeconds: v })} />
         <dl className="grid grid-cols-3 gap-4 pb-1 text-center text-xs text-mist-500 sm:pb-6">
           <div><dd className="text-lg font-semibold text-mist-900 tabular-nums">{c.conversations}</dd><dt>Chats</dt></div>
           <div><dd className="text-lg font-semibold text-mist-900 tabular-nums">{c.unread}</dd><dt>Unread</dt></div>
@@ -484,5 +485,24 @@ function RemoveModal({ channel, onClose, onDone }: { channel: Channel | null; on
         <div className="flex justify-end gap-2"><Button variant="secondary" onClick={onClose}>Cancel</Button><Button variant="danger" icon={CheckCircle2} loading={del.isPending} disabled={text !== 'DELETE'} onClick={() => del.mutate()}>Delete channel</Button></div>
       </div>
     </Modal>
+  );
+}
+
+const SPEEDS: Array<[number, string]> = [[0, 'Instantly'], [5, '5 seconds'], [10, '10 seconds'], [20, '20 seconds'], [30, '30 seconds'], [60, '1 minute'], [120, '2 minutes'], [300, '5 minutes'], [600, '10 minutes']];
+
+/** How long the AI waits before answering. Messages the customer sends during the wait are answered together in one reply. */
+function ReplySpeed({ value, onChange, disabled }: { value: number; onChange: (v: number) => void; disabled: boolean }) {
+  const preset = SPEEDS.some(([v]) => v === value);
+  const [custom, setCustom] = useState(!preset);
+  const [text, setText] = useState(String(value));
+  return (
+    <div className="sm:col-span-2">
+      <SelectField label="Reply speed" value={custom ? 'custom' : String(value)} disabled={disabled} onChange={(e) => { if (e.target.value === 'custom') { setCustom(true); return; } setCustom(false); onChange(Number(e.target.value)); }}>
+        {SPEEDS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+        <option value="custom">Custom (seconds)…</option>
+      </SelectField>
+      {custom ? <TextField label="Seconds to wait (0–1800)" type="number" min={0} max={1800} value={text} disabled={disabled} onChange={(e) => setText(e.target.value)} onBlur={() => { const n = Math.max(0, Math.min(1800, Math.round(Number(text) || 0))); setText(String(n)); if (n !== value) onChange(n); }} /> : null}
+      <p className="mt-1 text-[12.5px] text-mist-500">{value > 0 ? `The AI waits ${value >= 60 ? `${Math.round(value / 6) / 10} min` : `${value} s`} before answering. If the customer writes again meanwhile, it answers everything together.` : 'The AI answers as soon as it can.'}</p>
+    </div>
   );
 }

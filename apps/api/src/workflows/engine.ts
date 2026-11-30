@@ -18,6 +18,7 @@ import { WINDOW_MS } from '../campaigns/audience.js';
 import type { Client } from '../db/pool.js';
 import { withTenant } from '../db/tx.js';
 import { AppError, notFound } from '../shared/errors.js';
+import { safeRequest } from './http.js';
 import { CONFIG, evalCondition, graphSchema, nextNode, render, toMs, validateGraph, getPath, type Ctx, type Graph, type GNode, type Issue } from './graph.js';
 
 export const MAX_STEPS = 200;
@@ -50,7 +51,8 @@ export class WorkflowEngine {
   async validate(c: Client, graph: Graph, selfId?: string): Promise<Issue[]> {
     const employees = new Map((await c.query(`SELECT id, status FROM ai_employees`)).rows.map((r) => [r.id as string, r.status as string]));
     const workflows = new Map((await c.query(`SELECT id, (status = 'active') AS active FROM workflows`)).rows.map((r) => [r.id as string, { active: r.active as boolean }]));
-    const issues = validateGraph(graph, { employees, workflows, ...(selfId ? { selfId } : {}) });
+    const channels = new Map((await c.query(`SELECT id, type, status FROM channels`)).rows.map((r) => [r.id as string, { type: r.type as string, status: r.status as string }]));
+    const issues = validateGraph(graph, { employees, workflows, channels, ...(selfId ? { selfId } : {}) });
     // Subprocess chains: no cycles through other workflows, depth ≤ 3.
     if (selfId) {
       const edges = await this.callGraph(c, graph, selfId);
@@ -81,7 +83,7 @@ export class WorkflowEngine {
 
   /* ───────────── starting runs ───────────── */
   /** Called by the channel / customer code when something happens. Never throws into the caller. */
-  async emit(tenantId: string, kind: 'message_received' | 'conversation_handoff' | 'customer_status_changed', p: { platform: string; conversationId?: string | null; contactId?: string | null; channelId?: string | null; text?: string; toStatus?: string; fromStatus?: string; reason?: string; dedupe: string }): Promise<number> {
+  async emit(tenantId: string, kind: 'message_received' | 'conversation_handoff' | 'customer_status_changed' | 'new_contact', p: { platform: string; conversationId?: string | null; contactId?: string | null; channelId?: string | null; text?: string; toStatus?: string; fromStatus?: string; reason?: string; dedupe: string }): Promise<number> {
     let started = 0;
     const toKick: string[] = [];
     await this.tx(tenantId, async (c) => {
@@ -319,6 +321,48 @@ export class WorkflowEngine {
       }
 
       case 'subprocess': return this.subprocess(tenantId, run, d.workflowId as string, n, ctx, dry);
+
+      case 'http_request': return this.httpNode(graph, n, d, ctx, dry);
+      case 'channel_message': return this.channelMessageNode(tenantId, graph, n, d, ctx, dry);
+    }
+  }
+
+  /** What a failed HTTP / send step does: follow the "error" output when it is connected, otherwise fail the run (never silent). */
+  private failStep(graph: Graph, n: GNode, error: string, extra: Partial<Out> = {}): Out {
+    return nextNode(graph, n.id, 'error') ? { handle: 'error', output: { error }, ...extra } : { handle: null, error, ...extra };
+  }
+
+  /** Public so tests can point the node at a local stand-in server. Never enabled in production. */
+  httpAllowPrivate = false;
+
+  private async httpNode(graph: Graph, n: GNode, d: Record<string, any>, ctx: Ctx, dry: boolean): Promise<Out> {
+    const url = render(d.url, ctx), body = d.body ? render(d.body, ctx) : null;
+    const headers = ((d.headers ?? []) as Array<{ name: string; value: string }>).map((h) => ({ name: h.name, value: render(h.value, ctx).text }));
+    const missing = [...url.missing, ...(body?.missing ?? [])];
+    const input = { method: d.method, url: url.text, headers: headers.map((h) => h.name), bodyPreview: body?.text.slice(0, 300) ?? null, missing };
+    if (missing.length) return this.failStep(graph, n, `Not sent: no value for ${missing.map((m) => `{{${m}}}`).join(', ')}. Requests are never sent with blanks.`, { input });
+    // Test runs only perform harmless reads; anything that could change data in another system is described, not sent.
+    if (dry && d.method !== 'GET') return { handle: 'out', skipped: true, input, output: { dryRun: true, note: `Test run: a ${d.method} request to ${url.text} would be sent here. Nothing was sent.` }, vars: { [d.outputVar]: { status: 0, ok: true, body: null, dryRun: true } } };
+    try {
+      const res = await safeRequest({ url: url.text, method: d.method, headers, body: ['GET', 'DELETE'].includes(d.method) ? null : body?.text ?? null, timeoutMs: (d.timeoutSeconds ?? 15) * 1000, allowPrivate: this.httpAllowPrivate });
+      const v = { status: res.status, ok: res.status >= 200 && res.status < 300, body: res.json ?? res.text };
+      if (!v.ok) return this.failStep(graph, n, `The server answered with status ${res.status}.`, { input, vars: { [d.outputVar]: v } });
+      return { handle: 'out', input, output: { status: res.status, preview: res.text.slice(0, 500) }, vars: { [d.outputVar]: v } };
+    } catch (e) {
+      return this.failStep(graph, n, e instanceof Error ? e.message : 'The request failed.', { input });
+    }
+  }
+
+  private async channelMessageNode(tenantId: string, graph: Graph, n: GNode, d: Record<string, any>, ctx: Ctx, dry: boolean): Promise<Out> {
+    const r = render(d.text, ctx);
+    const input = { channelId: d.channelId, to: d.to, text: r.text };
+    if (r.missing.length) return this.failStep(graph, n, `Not sent: no value for ${r.missing.map((m) => `{{${m}}}`).join(', ')}.`, { input });
+    if (dry) return { handle: 'out', skipped: true, input, output: { dryRun: true, note: `Test run: this text would be sent to ${d.to}. Nothing was sent.` } };
+    try {
+      const res = await this.app.channels.sendExternal(tenantId, d.channelId, d.to, r.text);
+      return { handle: 'out', input, output: { sent: true, externalId: res.externalId } };
+    } catch (e) {
+      return this.failStep(graph, n, e instanceof Error ? e.message : 'Could not send.', { input });
     }
   }
 

@@ -46,3 +46,25 @@ export function extractJson(text: string): unknown {
   if (start === -1 || end <= start) throw new Error('no_json_object');
   return JSON.parse(candidate.slice(start, end + 1));
 }
+
+/**
+ * The model's answer as {reply, actions, media}. Models sometimes cut the JSON off (long answers) or forget a bracket.
+ * We then salvage the "reply" text instead of ever showing raw JSON to a customer. `structured` is false when the answer was
+ * plain text; `broken` is true when it looked like JSON but nothing usable could be read (the caller must then use a safe message).
+ */
+export function readModelAnswer(text: string): { reply: string; actions: unknown; media: unknown; structured: boolean; broken: boolean } {
+  const t = text.trim();
+  try {
+    const j = extractJson(t) as { reply?: unknown; actions?: unknown; media?: unknown };
+    if (j && typeof j === 'object' && typeof j.reply === 'string') return { reply: j.reply.trim(), actions: j.actions, media: j.media, structured: true, broken: false };
+  } catch { /* fall through to salvage */ }
+  const looksJson = /^\s*(```(?:json)?\s*)?[{[]/.test(t) || /"(reply|actions|media)"\s*:/.test(t);
+  if (!looksJson) return { reply: t, actions: undefined, media: undefined, structured: false, broken: false };
+  const m = /"reply"\s*:\s*"((?:[^"\\]|\\.)*)("|$)/.exec(t);
+  if (m) {
+    let raw = m[1]!;
+    if (m[2] === '' ) raw = raw.replace(/\\$/, ''); // cut in the middle of an escape
+    try { const r = (JSON.parse(`"${raw}"`) as string).trim(); if (r) return { reply: r, actions: undefined, media: undefined, structured: true, broken: false }; } catch { /* below */ }
+  }
+  return { reply: '', actions: undefined, media: undefined, structured: false, broken: true };
+}

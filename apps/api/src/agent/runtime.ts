@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { AiError, type ChatMessage } from '../ai/types.js';
-import { extractJson, fitConversation } from '../ai/context.js';
+import { fitConversation, readModelAnswer } from '../ai/context.js';
 import { withTenant } from '../db/tx.js';
 import type { Client } from '../db/pool.js';
 import { resolvePermissions } from './catalog.js';
@@ -111,7 +111,7 @@ export async function runTurn(app: FastifyInstance, input: TurnInput): Promise<T
   try {
     const res = await app.ai.complete(
       { tenantId, employeeId: employee.id, purpose: input.mode === 'simulation' ? 'simulation' : 'agent_reply' },
-      { model: employee.model ?? app.ai.defaultModel, messages: fit.messages, temperature: 0.2, maxTokens: 700, json: true },
+      { model: employee.model ?? app.ai.defaultModel, messages: fit.messages, temperature: 0.2, maxTokens: 1200, json: true },
     );
     text = res.text;
     result.usedModel = true;
@@ -131,15 +131,12 @@ export async function runTurn(app: FastifyInstance, input: TurnInput): Promise<T
   let reply = text.trim();
   let proposed: Array<{ type: string; params: unknown }> = [];
   let chosenMedia: string[] = [];
-  try {
-    const j = extractJson(text) as { reply?: unknown; actions?: unknown; media?: unknown };
-    if (j && typeof j === 'object' && typeof j.reply === 'string') {
-      reply = j.reply.trim();
-      if (Array.isArray(j.media)) chosenMedia = [...new Set(j.media.filter((x): x is string => typeof x === 'string'))].slice(0, 3);
-      if (Array.isArray(j.actions)) proposed = j.actions.slice(0, 5).filter((a): a is { type: string; params: unknown } => !!a && typeof (a as { type?: unknown }).type === 'string');
-    }
-  } catch {
-    /* plain-text answer: no actions */
+  {
+    // Raw JSON / code must never reach a customer: a cut-off answer is repaired, or replaced by the safe "I will check" message.
+    const a = readModelAnswer(text);
+    reply = a.reply;
+    if (Array.isArray(a.media)) chosenMedia = [...new Set(a.media.filter((x): x is string => typeof x === 'string'))].slice(0, 3);
+    if (Array.isArray(a.actions)) proposed = a.actions.slice(0, 5).filter((x): x is { type: string; params: unknown } => !!x && typeof (x as { type?: unknown }).type === 'string');
   }
   result.modelReply = reply;
 

@@ -190,6 +190,7 @@ export interface Channel {
   employeeName: string | null;
   employeeStatus: EmployeeStatus | null;
   autoReply: boolean;
+  replyDelaySeconds: number;
   config: Record<string, unknown> & { title?: string; welcome?: string; color?: string; allowedOrigins?: string[]; verified?: boolean };
   healthStatus: 'healthy' | 'degraded' | 'down' | 'unknown';
   lastHealthAt: string | null;
@@ -295,7 +296,7 @@ export interface CampaignCounts { totalAudience: number; eligible: number; queue
 export interface CampaignPlatformInfo { platform: CampaignPlatform; rules: string[]; limits: { perMinute: number; perDay: number | null }; channels: Array<{ id: string; name: string; status: string; unofficial: boolean }> }
 
 /* ───────── Part 5: workflows, performance, platform dashboard ───────── */
-export type WfNodeType = 'trigger' | 'ai_agent' | 'action' | 'condition' | 'delay' | 'notification' | 'human_task' | 'loop' | 'subprocess';
+export type WfNodeType = 'trigger' | 'ai_agent' | 'action' | 'condition' | 'delay' | 'notification' | 'human_task' | 'loop' | 'subprocess' | 'http_request' | 'channel_message';
 export interface WfGraph { nodes: Array<{ id: string; type: WfNodeType; position: { x: number; y: number }; data: Record<string, any> }>; edges: Array<{ id: string; source: string; target: string; sourceHandle?: string | null }> }
 export interface WfIssue { level: 'error' | 'warning'; nodeId?: string; code: string; message: string }
 export interface WfSummary { id: string; name: string; description: string; status: 'draft' | 'active' | 'paused'; activeVersionId: string | null; latestVersion: number; updatedAt: string; liveRuns: number; failedRuns: number; lastRunAt: string | null }

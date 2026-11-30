@@ -7,17 +7,17 @@
  */
 import { z } from 'zod';
 
-export const NODE_TYPES = ['trigger', 'ai_agent', 'action', 'condition', 'delay', 'notification', 'human_task', 'loop', 'subprocess'] as const;
+export const NODE_TYPES = ['trigger', 'ai_agent', 'action', 'condition', 'delay', 'notification', 'human_task', 'loop', 'subprocess', 'http_request', 'channel_message'] as const;
 export type NodeType = (typeof NODE_TYPES)[number];
 
-export const TRIGGER_KINDS = ['manual', 'message_received', 'conversation_handoff', 'customer_status_changed'] as const;
+export const TRIGGER_KINDS = ['manual', 'message_received', 'conversation_handoff', 'customer_status_changed', 'new_contact'] as const;
 export const ACTION_KINDS = ['send_message', 'add_tag', 'remove_tag', 'set_customer_status', 'set_conversation_status', 'handoff_to_human', 'add_note'] as const;
 export const CONDITION_OPS = ['equals', 'not_equals', 'contains', 'not_contains', 'starts_with', 'gt', 'lt', 'exists', 'not_exists'] as const;
 
 /** Output handles per node type. An edge must leave from one of these. */
 export const HANDLES: Record<NodeType, readonly string[]> = {
   trigger: ['out'], ai_agent: ['out'], action: ['out'], condition: ['true', 'false'], delay: ['out'], notification: ['out'],
-  human_task: ['approved', 'rejected', 'timeout'], loop: ['body', 'done'], subprocess: ['out'],
+  human_task: ['approved', 'rejected', 'timeout'], loop: ['body', 'done'], subprocess: ['out'], http_request: ['out', 'error'], channel_message: ['out', 'error'],
 };
 
 export const NODE_INFO: Record<NodeType, { label: string; description: string }> = {
@@ -30,6 +30,8 @@ export const NODE_INFO: Record<NodeType, { label: string; description: string }>
   human_task: { label: 'Human Task', description: 'Waits for a team member to approve or reject, then continues on that branch.' },
   loop: { label: 'Loop', description: 'Repeats the steps on its "body" output for each item or N times, then continues on "done".' },
   subprocess: { label: 'Subprocess', description: 'Runs another active workflow and waits for it to finish.' },
+  http_request: { label: 'HTTP Request', description: 'Calls any web address (GET/POST/PUT/PATCH/DELETE), for example a Google Sheets script, Zapier/Make/n8n webhook, CRM or your own API. The answer is saved as a variable. "error" runs when the call fails.' },
+  channel_message: { label: 'Send to a number / group', description: 'Sends a text through one of your connected WhatsApp or Telegram channels to a FIXED number, WhatsApp group or Telegram chat (for example you or your team). "error" runs when it cannot be sent.' },
 };
 
 const ident = z.string().regex(/^[a-z][a-z0-9_]{0,30}$/, 'use lowercase letters, numbers and _');
@@ -60,6 +62,15 @@ export const CONFIG = {
   human_task: z.object({ title: tpl(200), instructions: z.string().trim().max(2000).default(''), assigneeRole: z.enum(['owner', 'admin', 'manager']), dueHours: z.number().int().min(1).max(720).optional() }).strict(),
   loop: z.object({ source: z.enum(['count', 'list']), count: z.number().int().min(1).max(100).optional(), listVar: z.string().trim().max(100).optional() }).strict(),
   subprocess: z.object({ workflowId: z.uuid() }).strict(),
+  http_request: z.object({
+    method: z.enum(['GET', 'POST', 'PUT', 'PATCH', 'DELETE']),
+    url: tpl(2000),
+    headers: z.array(z.object({ name: z.string().trim().regex(/^[A-Za-z0-9-]{1,60}$/, 'header names use letters, numbers and -'), value: z.string().max(1000) }).strict()).max(10).optional(),
+    body: z.string().max(8000).optional(),
+    outputVar: ident,
+    timeoutSeconds: z.number().int().min(1).max(30).optional(),
+  }).strict(),
+  channel_message: z.object({ channelId: z.uuid(), to: z.string().trim().regex(/^[A-Za-z0-9+@._-]{3,80}$/, 'use a phone number with country code, a WhatsApp group id or a Telegram chat id'), text: tpl(1500) }).strict(),
 } satisfies Record<NodeType, z.ZodType>;
 
 /** Shape of what the editor saves. Semantic problems are reported by validateGraph(), not here, so drafts can be saved half-built. */
@@ -85,6 +96,8 @@ export interface ValidationEnv {
   employees: Map<string, string>;
   /** Other workflows in the tenant: id → has an active version. */
   workflows: Map<string, { active: boolean }>;
+  /** Connected channels of the tenant: id → type/status (optional so older callers keep working). */
+  channels?: Map<string, { type: string; status: string }>;
   selfId?: string;
 }
 
@@ -124,6 +137,16 @@ export function validateGraph(g: Graph, env: ValidationEnv): Issue[] {
     if (n.type === 'loop') {
       if (d.source === 'count' && !d.count) err('loop_count', 'Set how many times to repeat (1 to 100).', n.id);
       if (d.source === 'list' && !d.listVar) err('loop_list', 'Name the list in the data to loop over, for example trigger.items.', n.id);
+    }
+    if (n.type === 'http_request') {
+      if (/^https?:\/\//i.test(d.url) === false && !d.url.startsWith('{{')) err('bad_url', 'The address must start with https:// (or http://).', n.id);
+      if (['GET', 'DELETE'].includes(d.method) && d.body) warn('body_ignored', `${d.method} requests are sent without a body.`, n.id);
+    }
+    if (n.type === 'channel_message' && env.channels) {
+      const ch = env.channels.get(d.channelId);
+      if (!ch) err('channel_missing', 'The channel chosen here does not exist.', n.id);
+      else if (!['whatsapp', 'telegram'].includes(ch.type)) err('channel_type', 'Only WhatsApp and Telegram channels can send to a fixed number, group or chat.', n.id);
+      else if (ch.status !== 'connected') warn('channel_down', 'This channel is not connected right now, so the step would fail.', n.id);
     }
     if (n.type === 'subprocess') {
       if (d.workflowId === env.selfId) err('subprocess_self', 'A workflow cannot run itself.', n.id);

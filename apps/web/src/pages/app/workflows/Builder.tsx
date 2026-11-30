@@ -8,7 +8,7 @@ import { Badge, Button, ErrorState, FormError, Modal, SelectField, Skeleton, Tex
 import { useToast } from '../../../components/ui/Toast';
 import { api, ApiError } from '../../../lib/api';
 import { useAuth } from '../../../lib/auth';
-import type { AiEmployee, WfDetail, WfGraph, WfIssue, WfNodeType, WfRun, WfStep } from '../../../lib/types';
+import type { AiEmployee, Channel, WfDetail, WfGraph, WfIssue, WfNodeType, WfRun, WfStep } from '../../../lib/types';
 import { NodeConfig } from './Config';
 import { CATALOG, META, WfNode, type NodeData } from './nodes';
 
@@ -46,6 +46,7 @@ function Inner() {
 
   const q = useQuery({ queryKey: ['workflow', id], queryFn: () => api<WfDetail>(`/workflows/${id}`) });
   const emps = useQuery({ queryKey: ['ai-employees'], queryFn: () => api<{ items: AiEmployee[] }>('/ai-employees'), enabled: can('ai_employees:read') });
+  const chans = useQuery({ queryKey: ['channels'], queryFn: () => api<{ items: Channel[] }>('/channels'), enabled: can('channels:read') });
   const list = useQuery({ queryKey: ['workflows'], queryFn: () => api<{ items: Array<{ id: string; name: string }> }>('/workflows') });
 
   const [nodes, setNodes, onNodesChange] = useNodesState<Node>([]);
@@ -198,7 +199,7 @@ function Inner() {
             </div>
             {sel ? (
               <div className="space-y-4">
-                <NodeConfig type={(sel.data as NodeData).kind} data={(sel.data as NodeData).config} set={setConfig} employees={emps.data?.items ?? []} workflows={(list.data?.items ?? []).filter((x) => x.id !== id)} readOnly={!canEdit} />
+                <NodeConfig type={(sel.data as NodeData).kind} data={(sel.data as NodeData).config} set={setConfig} employees={emps.data?.items ?? []} workflows={(list.data?.items ?? []).filter((x) => x.id !== id)} channels={chans.data?.items ?? []} readOnly={!canEdit} />
                 {issues.filter((i) => i.nodeId === sel.id).map((i, k) => <p key={k} className={`rounded-lg px-3 py-2 text-xs ${i.level === 'error' ? 'bg-red-50 text-red-700' : 'bg-amber-50 text-amber-800'}`}>{i.message}</p>)}
                 {canEdit ? <Button variant="secondary" size="sm" icon={Trash2} onClick={removeSelected}>Delete step</Button> : null}
               </div>
@@ -310,6 +311,7 @@ function TestModal({ id, dirty, onSave, onClose, onMarks }: { id: string; dirty:
 }
 
 const AI_EXAMPLES = [
+  'When a new customer writes for the first time, send me their name and message on WhatsApp, then tag them as new lead',
   'When a customer writes "price", tag them as interested, reply with a short thanks, and ask a manager to approve a follow-up',
   'If a customer has not replied for 2 days after our message, send a gentle reminder; if the AI finds the message angry, hand off to a human',
 ];
@@ -328,7 +330,7 @@ function AiModal({ id, current, onApply, onClose }: { id: string; current: WfGra
         <TextAreaField label="What should the workflow do?" rows={4} value={text} onChange={(e) => setText(e.target.value)} placeholder={AI_EXAMPLES[0]} />
         {current.nodes.length > 1 ? <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={keep} onChange={(e) => setKeep(e.target.checked)} /> Change the current workflow instead of starting over</label> : null}
         <div className="flex flex-wrap gap-1.5">{AI_EXAMPLES.map((x) => <button key={x} type="button" className="rounded-full border px-2.5 py-1 text-left text-xs text-mist-600 hover:bg-mist-50" onClick={() => setText(x)}>{x.slice(0, 60)}…</button>)}</div>
-        <p className="text-xs text-mist-500">Available: messages, tags, statuses, notes, hand-off, AI employee steps, conditions, delays, team notifications, approval tasks, loops. Not available: Google Sheets, email, posting to social media, or calling other apps.</p>
+        <p className="text-xs text-mist-500">Available: customer messages, tags, statuses, notes, hand-off, AI steps, conditions, delays, team notifications, approval tasks, loops, sending a text to YOUR WhatsApp number/group or Telegram, and HTTP requests to any web API or webhook (Google Sheets through an Apps Script link, Zapier/Make/n8n, CRMs). There is no ready-made Google Sheets or email block: you give the HTTP address.</p>
         <FormError error={gen.error} />
         {r ? (
           <div className="space-y-2 rounded-xl border bg-mist-50 p-3 text-sm">

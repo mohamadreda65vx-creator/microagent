@@ -18,7 +18,7 @@ const websiteConfig = z.object({
 });
 
 const LIST_SQL = `
-  SELECT ch.id, ch.type, ch.provider, ch.name, ch.status, ch.employee_id AS "employeeId", e.name AS "employeeName", e.status AS "employeeStatus", ch.auto_reply AS "autoReply",
+  SELECT ch.id, ch.type, ch.provider, ch.name, ch.status, ch.employee_id AS "employeeId", e.name AS "employeeName", e.status AS "employeeStatus", ch.auto_reply AS "autoReply", ch.reply_delay_seconds AS "replyDelaySeconds",
          ch.public_key AS "publicKey", ch.config, ch.health_status AS "healthStatus", ch.last_health_at AS "lastHealthAt", ch.last_error AS "lastError", ch.last_error_at AS "lastErrorAt",
          ch.last_inbound_at AS "lastInboundAt", ch.last_outbound_at AS "lastOutboundAt", ch.consecutive_failures AS "consecutiveFailures", ch.created_at AS "createdAt",
          (SELECT count(*)::int FROM conversations cv WHERE cv.channel_id = ch.id) AS "conversations",
@@ -111,7 +111,7 @@ export async function channelRoutes(app: FastifyInstance): Promise<void> {
 
   app.patch('/channels/:id', { preHandler: manage }, async (req) => {
     const { id } = idParam.parse(req.params);
-    const b = z.object({ name: z.string().trim().min(1).max(80).optional(), employeeId: z.uuid().nullable().optional(), autoReply: z.boolean().optional(), config: websiteConfig.optional() }).strict().parse(req.body);
+    const b = z.object({ name: z.string().trim().min(1).max(80).optional(), employeeId: z.uuid().nullable().optional(), autoReply: z.boolean().optional(), replyDelaySeconds: z.number().int().min(0).max(1800).optional(), config: websiteConfig.optional() }).strict().parse(req.body);
     return app.tenantTx(req, async (c) => {
       const cur = await m.load(c, id);
       if (b.config && cur.type !== 'website') throw new AppError(400, 'config_not_supported', 'Only the website chat has widget settings');
@@ -121,8 +121,8 @@ export async function channelRoutes(app: FastifyInstance): Promise<void> {
       }
       const config = b.config ? { ...cur.config, ...b.config } : cur.config;
       await c.query(
-        `UPDATE channels SET name = COALESCE($2, name), employee_id = CASE WHEN $3 THEN $4::uuid ELSE employee_id END, auto_reply = COALESCE($5, auto_reply), config = $6 WHERE id = $1`,
-        [id, b.name ?? null, 'employeeId' in b, b.employeeId ?? null, b.autoReply ?? null, JSON.stringify(config)],
+        `UPDATE channels SET name = COALESCE($2, name), employee_id = CASE WHEN $3 THEN $4::uuid ELSE employee_id END, auto_reply = COALESCE($5, auto_reply), config = $6, reply_delay_seconds = COALESCE($7, reply_delay_seconds) WHERE id = $1`,
+        [id, b.name ?? null, 'employeeId' in b, b.employeeId ?? null, b.autoReply ?? null, JSON.stringify(config), b.replyDelaySeconds ?? null],
       );
       await audit(c, req.auth!.tenantId!, req.auth!.userId, 'channel.updated', 'channel', id, { fields: Object.keys(b) });
       const { rows } = await c.query(`${LIST_SQL} WHERE ch.id = $1`, [id]);
