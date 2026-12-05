@@ -9,6 +9,7 @@ import { AppError, notFound } from '../shared/errors.js';
 import { isOptOut } from '../campaigns/audience.js';
 import { randomKey } from './crypto.js';
 import { ConnectorRegistry } from './registry.js';
+import { CommentHandler } from './comments.js';
 import {
   ChannelError,
   type AttachmentMeta,
@@ -41,11 +42,13 @@ export interface ChannelRecord {
   employeeId: string | null;
   autoReply: boolean;
   replyDelaySeconds: number;
+  commentsEnabled: boolean;
+  commentAiReply: boolean;
   credentialsEnc: string | null;
 }
 
 const CHANNEL_COLS = `id, tenant_id AS "tenantId", type, provider, name, status, public_key AS "publicKey", external_account_id AS "externalAccountId",
-  config, employee_id AS "employeeId", auto_reply AS "autoReply", reply_delay_seconds AS "replyDelaySeconds", credentials_enc AS "credentialsEnc"`;
+  config, employee_id AS "employeeId", auto_reply AS "autoReply", reply_delay_seconds AS "replyDelaySeconds", comments_enabled AS "commentsEnabled", comment_ai_reply AS "commentAiReply", credentials_enc AS "credentialsEnc"`;
 
 const preview = (t: string, atts: AttachmentMeta[] = []) => (t.trim() ? t.trim() : atts.length ? `📎 ${atts[0]!.kind}` : '').replace(/\s+/g, ' ').slice(0, 140);
 
@@ -61,8 +64,44 @@ export class ChannelManager {
   private readonly sleepers = new Map<NodeJS.Timeout, () => void>();
   private stopped = false;
 
+  readonly comments: CommentHandler;
+
   constructor(private readonly app: FastifyInstance) {
     this.registry = new ConnectorRegistry(app.config);
+    this.comments = new CommentHandler(app, {
+      tx: (tenantId, fn) => this.tx(tenantId, fn),
+      channel: (tenantId, id) => this.tx(tenantId, (c) => this.load(c, id)) as never,
+      connectorOf: (ch) => this.connectorOf(ch),
+      context: (ch) => this.context(ch),
+    });
+  }
+
+  /** Comments are answered in the background (the platform's webhook must be answered fast); one at a time per channel, in order. */
+  enqueueComment(tenantId: string, channelId: string, eventId: string, opts: { retry?: boolean } = {}): void {
+    const key = `comments:${channelId}`;
+    const prev = this.chains.get(key) ?? Promise.resolve();
+    const next = prev
+      .then(() => (this.stopped ? undefined : this.comments.process(tenantId, eventId, opts)))
+      .catch((e) => this.app.log.error({ err: e, eventId }, 'comment reply failed'))
+      .finally(() => { if (this.chains.get(key) === next) this.chains.delete(key); });
+    this.chains.set(key, next);
+    void this.track(next);
+  }
+
+  /** Turn comment replies on/off for a Facebook Page or Instagram channel. Turning ON subscribes to the comment webhook and fails loudly when Meta refuses. */
+  async setComments(tenantId: string, channelId: string, patch: { enabled?: boolean; aiReply?: boolean }): Promise<void> {
+    const ch = await this.tx(tenantId, (c) => this.load(c, channelId));
+    if (ch.type !== 'messenger' && ch.type !== 'instagram') throw new AppError(400, 'comments_not_supported', 'Comment replies are available for Facebook Pages and Instagram only.');
+    if (patch.enabled && !ch.commentsEnabled) {
+      if (ch.status !== 'connected') throw new AppError(409, 'channel_not_connected', 'Connect this channel first.');
+      try {
+        await this.connectorOf(ch).enableComments?.(this.context(ch));
+      } catch (err) {
+        if (err instanceof ChannelError) throw new AppError(err.status >= 500 ? 502 : 400, err.code, err.message);
+        throw err;
+      }
+    }
+    await this.tx(tenantId, (c) => c.query(`UPDATE channels SET comments_enabled = COALESCE($2, comments_enabled), comment_ai_reply = COALESCE($3, comment_ai_reply) WHERE id = $1`, [channelId, patch.enabled ?? null, patch.aiReply ?? null]));
   }
 
   private tx<T>(tenantId: string, fn: (c: Client) => Promise<T>) {
@@ -383,6 +422,12 @@ export class ChannelManager {
           case 'message': {
             const r = await this.ingestMessage(tenantId, ch, ev.message);
             if (r.duplicate) { sum.duplicates++; await this.logEvent(tenantId, ch.id, 'message', 'duplicate', ev.message.externalId); } else { sum.processed++; await this.logEvent(tenantId, ch.id, 'message', 'processed'); }
+            break;
+          }
+          case 'comment': {
+            if (!ch.commentsEnabled) { sum.ignored++; await this.logEvent(tenantId, ch.id, 'comment', 'ignored', 'comment replies are off'); break; }
+            const id = await this.comments.record(tenantId, ch.id, ev.comment);
+            if (!id) { sum.duplicates++; await this.logEvent(tenantId, ch.id, 'comment', 'duplicate', ev.comment.externalId); } else { sum.processed++; this.enqueueComment(tenantId, ch.id, id); await this.logEvent(tenantId, ch.id, 'comment', 'processed'); }
             break;
           }
           case 'status':
@@ -751,11 +796,18 @@ export class ChannelManager {
     for (const r of due.rows) { await this.deliver(r.tenant_id, r.message_id).catch(() => undefined); out.retried++; }
     const pend = await this.app.pools.app.query('SELECT * FROM worker_pending_ai(20, $1)', [30]);
     for (const r of pend.rows) { if (this.chains.has(r.conversation_id)) continue; /* already scheduled here (maybe waiting out its reply delay) */ this.enqueueAi(r.tenant_id, r.conversation_id); out.recovered++; }
+    const pendC = await this.app.pools.app.query('SELECT * FROM worker_pending_comments(20, $1)', [60]);
+    for (const r of pendC.rows) { await this.enqueueRecovered(r.tenant_id, r.event_id); out.recovered++; }
     if (opts.health !== false) {
       const h = await this.app.pools.app.query('SELECT * FROM worker_health_due(20, 60)');
       for (const r of h.rows) { await this.checkHealth(r.tenant_id, r.channel_id).catch(() => undefined); out.checked++; }
     }
     return out;
+  }
+
+  private async enqueueRecovered(tenantId: string, eventId: string): Promise<void> {
+    const channelId = await this.tx(tenantId, async (c) => (await c.query('SELECT channel_id FROM comment_events WHERE id = $1', [eventId])).rows[0]?.channel_id as string | undefined).catch(() => undefined);
+    if (channelId) this.enqueueComment(tenantId, channelId, eventId);
   }
 
   start(): void {

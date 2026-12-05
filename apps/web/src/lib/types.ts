@@ -308,3 +308,15 @@ export interface AppNotification { id: string; title: string; body: string; link
 
 export interface MediaAsset { id: string; employeeId: string | null; name: string; description: string; filename: string; mime: string; size: number; createdAt: string }
 export interface MediaList { items: MediaAsset[]; usedBytes: number; maxBytes: number; maxFileBytes: number; maxFiles: number }
+
+export interface CommentChannel { id: string; type: 'messenger' | 'instagram'; name: string; status: ChannelStatus; commentsEnabled: boolean; commentAiReply: boolean; employeeId: string | null; last7days: number; attention: number }
+export interface CommentRule {
+  id: string; channelId: string; name: string; postId: string | null; postLabel: string | null; postUrl: string | null; keywords: string[]; matchMode: 'contains' | 'exact';
+  replyPublic: string | null; dmText: string | null; linkUrl: string | null; active: boolean; createdAt: string;
+}
+export type CommentStatus = 'received' | 'replied' | 'partial' | 'failed' | 'needs_review' | 'skipped';
+export interface CommentEvent {
+  id: string; channelId: string; postId: string | null; authorName: string | null; text: string; status: CommentStatus; ruleId: string | null; ruleName: string | null; byAi: boolean;
+  publicStatus: 'sent' | 'failed' | null; dmStatus: 'sent' | 'failed' | null; replyText: string | null; note: string | null; error: string | null; createdAt: string;
+}
+export interface PostItem { id: string; text: string; url: string | null; at: string | null }

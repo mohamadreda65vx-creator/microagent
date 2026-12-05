@@ -13,6 +13,7 @@ import Campaigns from './pages/app/Campaigns';
 import Channels from './pages/app/Channels';
 import Activity from './pages/app/Activity';
 import Knowledge from './pages/app/Knowledge';
+import Comments from './pages/app/Comments';
 import Teach from './pages/app/Teach';
 import Overview from './pages/app/Overview';
 import Planned from './pages/app/Planned';
@@ -55,6 +56,7 @@ export default function App() {
           <Route path="knowledge" element={<RequirePermission permission="knowledge:read"><Knowledge /></RequirePermission>} />
           <Route path="teach" element={<RequirePermission permission="rules:read"><Teach /></RequirePermission>} />
           <Route path="activity" element={<RequirePermission permission="approvals:read"><Activity /></RequirePermission>} />
+          <Route path="comments" element={<RequirePermission permission="channels:read"><Comments /></RequirePermission>} />
           <Route path="channels" element={<RequirePermission permission="channels:read"><Channels /></RequirePermission>} />
           <Route path="inbox/:platform" element={<RequirePermission permission="conversations:read"><Inbox /></RequirePermission>} />
           <Route path="customers" element={<RequirePermission permission="customers:read"><Customers /></RequirePermission>} />

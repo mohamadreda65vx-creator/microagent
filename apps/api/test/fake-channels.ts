@@ -124,7 +124,11 @@ export class FakeGraph extends FakeServer {
   validTokens = new Set(['PAGE-TOKEN-1', 'OWN-PAGE-TOKEN-abcdefghijklmnopqrstuvwxyz', 'OWN-PAGE2-TOKEN-abcdefghijklmnopqrstuvwxyz', 'EXPIRING-TOKEN-abcdefghijklmnopqrstuvwxyz']);
   /** "Own app" mode: the customer's app (id 555555555) and its Page tokens. */
   ownApp = { id: '555555555', secret: 'OWNSECRET1234567890abcdef' };
-  subscriptions: Array<{ appId: string; object: string; callback: string; verify: string }> = [];
+  subscriptions: Array<{ appId: string; object: string; callback: string; verify: string; fields?: string }> = [];
+  /** Comment replies and private replies the "platform" accepted. */
+  commentReplies: Array<{ commentId: string; message: string; kind: 'comments' | 'replies' }> = [];
+  privateReplies: Array<{ from: string; commentId: string; text: string }> = [];
+  pageSubscriptions: string[] = [];
   ownTokens: Record<string, { app_id: string; type: string; is_valid: boolean; expires_at: number; scopes: string[]; profile_id: string }> = {
     'OWN-PAGE-TOKEN-abcdefghijklmnopqrstuvwxyz': { app_id: '555555555', type: 'PAGE', is_valid: true, expires_at: 0, scopes: ['pages_messaging', 'pages_manage_metadata', 'pages_show_list', 'instagram_basic', 'instagram_manage_messages'], profile_id: 'OWNPAGE1' },
     'OWN-PAGE2-TOKEN-abcdefghijklmnopqrstuvwxyz': { app_id: '555555555', type: 'PAGE', is_valid: true, expires_at: 0, scopes: ['pages_messaging', 'pages_manage_metadata'], profile_id: 'OWNPAGE2' },
@@ -144,7 +148,7 @@ export class FakeGraph extends FakeServer {
     }
     if (c.method === 'POST' && /^\/\d+\/subscriptions$/.test(p)) {
       if (c.query.get('access_token') !== appTok) return { status: 400, body: { error: { message: 'Invalid OAuth access token signature.', code: 190 } } };
-      this.subscriptions.push({ appId: p.split('/')[1]!, object: c.query.get('object') ?? '', callback: c.query.get('callback_url') ?? '', verify: c.query.get('verify_token') ?? '' });
+      this.subscriptions.push({ appId: p.split('/')[1]!, object: c.query.get('object') ?? '', callback: c.query.get('callback_url') ?? '', verify: c.query.get('verify_token') ?? '', fields: c.query.get('fields') ?? '' });
       return { status: 200, body: { success: true } };
     }
     const posts = p.match(/^\/(OWNPAGE\d|OWNIG1)\/(published_posts|media)$/);
@@ -167,7 +171,23 @@ export class FakeGraph extends FakeServer {
     if (p === '/me/accounts') return bearer === 'LONG-USER-TOKEN' ? { status: 200, body: { data: this.pages } } : { status: 401, body: { error: { message: 'bad', code: 190 } } };
     if (!this.validTokens.has(bearer)) return { status: 401, body: { error: { message: 'Error validating access token', code: 190 } } };
     if (p === '/me') return { status: 200, body: { id: 'PAGE1', name: 'Shop Page' } };
-    if (/^\/[^/]+\/subscribed_apps$/.test(p)) return { status: 200, body: { success: true } };
+    if (/^\/[^/]+\/subscribed_apps$/.test(p)) {
+      const fields = String(c.body?.subscribed_fields ?? '');
+      if (fields.includes('feed') && bearer.startsWith('OWN-PAGE2')) return { status: 400, body: { error: { message: '(#200) Requires pages_manage_metadata permission', code: 200 } } };
+      this.pageSubscriptions.push(fields);
+      return { status: 200, body: { success: true } };
+    }
+    const cm = p.match(/^\/(CMT[\w-]+)\/(comments|replies)$/);
+    if (c.method === 'POST' && cm) {
+      if (cm[1]!.startsWith('CMT-NOPERM')) return { status: 400, body: { error: { message: '(#200) Permissions error', code: 200 } } };
+      this.commentReplies.push({ commentId: cm[1]!, message: String(c.body.message), kind: cm[2] as 'comments' | 'replies' });
+      return { status: 200, body: { id: `reply_${this.commentReplies.length}` } };
+    }
+    if (/^\/[^/]+\/messages$/.test(p) && c.body?.recipient?.comment_id) {
+      if (String(c.body.recipient.comment_id).startsWith('CMT-NODM')) return { status: 400, body: { error: { message: 'This comment already has a private reply.', code: 10, error_subcode: 2018108 } } };
+      this.privateReplies.push({ from: p.split('/')[1]!, commentId: c.body.recipient.comment_id, text: c.body.message.text });
+      return { status: 200, body: { recipient_id: 'U-commenter', message_id: `m_pr_${this.privateReplies.length}` } };
+    }
     if (/^\/[^/]+\/messages$/.test(p)) {
       if (c.body?.recipient?.id === 'OUTSIDE') return { status: 400, body: { error: { message: 'This message is sent outside of allowed window.', code: 10, error_subcode: 2018278 } } };
       return { status: 200, body: { recipient_id: c.body.recipient.id, message_id: `m_out_${++this.sent}` } };

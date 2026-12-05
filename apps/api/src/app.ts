@@ -13,6 +13,7 @@ import { simulationRoutes } from './modules/simulation/routes.js';
 import { teachRoutes } from './modules/teach/routes.js';
 import { knowledgeRoutes } from './modules/knowledge/routes.js';
 import { mediaRoutes } from './modules/media/routes.js';
+import { commentRoutes } from './modules/comments/routes.js';
 import { governanceRoutes } from './modules/governance/routes.js';
 import { authRoutes } from './modules/auth/routes.js';
 import { overviewRoutes } from './modules/overview/routes.js';
@@ -156,6 +157,7 @@ export async function buildApp(opts: BuildOptions): Promise<FastifyInstance> {
       await api.register(governanceRoutes);
       await api.register(knowledgeRoutes);
       await api.register(mediaRoutes);
+      await api.register(commentRoutes);
       await api.register(teachRoutes);
       await api.register(simulationRoutes);
       await api.register(channelRoutes);

@@ -50,6 +50,7 @@ export interface InboundMessage {
 
 export type WebhookEvent =
   | { kind: 'message'; message: InboundMessage }
+  | { kind: 'comment'; comment: InboundComment }
   | { kind: 'status'; externalId: string; status: 'sent' | 'delivered' | 'read' | 'failed' }
   /** Everything the contact has been sent before this moment is now read (Messenger/Instagram watermark). */
   | { kind: 'read_until'; contactExternalId: string; at: Date }
@@ -65,7 +66,18 @@ export interface WebhookRequest {
   rawBody: Buffer;
 }
 
-export interface PostSummary { text: string; url: string | null; at: Date | null }
+export interface PostSummary { id: string; text: string; url: string | null; at: Date | null }
+
+/** A public comment under a post of the connected Page / Instagram account. */
+export interface InboundComment {
+  /** Unique PER CHANNEL (the platform's comment id): replays must give the same id. */
+  externalId: string;
+  postExternalId: string | null;
+  authorExternalId: string;
+  authorName?: string;
+  text: string;
+  at: Date;
+}
 
 export interface OutboundFile {
   kind: AttachmentKind;
@@ -142,6 +154,12 @@ export interface Connector {
   profile?(ctx: ConnectorContext, contactExternalId: string): Promise<{ name?: string }>;
   /** Recent public posts of the connected account (used to teach the AI employee about the business). */
   listPosts?(ctx: ConnectorContext, limit: number): Promise<PostSummary[]>;
+  /** Subscribe to comment notifications (Meta needs extra webhook fields). Throws a clear ChannelError when the token / app lacks permission. */
+  enableComments?(ctx: ConnectorContext): Promise<void>;
+  /** Public reply written under a comment. */
+  replyToComment?(ctx: ConnectorContext, commentExternalId: string, text: string): Promise<SendResult>;
+  /** One private message to the person who commented (platforms allow ONE per comment, within 7 days). */
+  privateReply?(ctx: ConnectorContext, commentExternalId: string, text: string): Promise<SendResult>;
   /** Fetch an inbound attachment on demand. */
   download?(ctx: ConnectorContext, att: AttachmentMeta): Promise<{ data: Buffer; mime: string; name: string }>;
 }

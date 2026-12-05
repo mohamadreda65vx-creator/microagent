@@ -24,6 +24,8 @@ export interface TurnInput {
   actorUserId?: string | null;
   /** Simulation only: run against an unsaved/draft configuration without persisting actions. */
   persist?: boolean;
+  /** Where the answer will be shown. 'comment' = a public comment under a post (short, no files, nothing private). */
+  surface?: 'chat' | 'comment';
 }
 
 export interface TurnResult {
@@ -105,7 +107,8 @@ export async function runTurn(app: FastifyInstance, input: TurnInput): Promise<T
   // 2. The model
   const facts = retrieve(items, `${input.history.slice(-4).map((m) => m.content).join(' ')} ${input.message}`);
   result.facts = facts.map((f) => ({ id: f.id, kind: f.kind, name: f.name }));
-  const system = buildSystemPrompt(employee, rules, facts, style, media);
+  const comment = input.surface === 'comment';
+  const system = buildSystemPrompt(employee, rules, facts, style, comment ? [] : media, comment ? 'comment' : 'chat');
   const fit = fitConversation(system, [...input.history, { role: 'user', content: input.message }]);
   let text: string;
   try {
@@ -174,7 +177,7 @@ export async function runTurn(app: FastifyInstance, input: TurnInput): Promise<T
   else if (pending) kind = 'approval_pending';
   result.reply = kind ? safeReply(kind, lang, egyptian, field) : reply || safeReply('invalid_request', lang, egyptian);
   // Files are only sent with the model's own (guard-approved) reply, and only ids that really exist in this company's library.
-  if (!kind && !result.handoff) result.media = chosenMedia.map((id) => media.find((m) => m.id === id)).filter((m): m is MediaRef => !!m).map((m) => ({ id: m.id, name: m.name, mime: m.mime }));
+  if (!kind && !result.handoff && !comment) result.media = chosenMedia.map((id) => media.find((m) => m.id === id)).filter((m): m is MediaRef => !!m).map((m) => ({ id: m.id, name: m.name, mime: m.mime }));
 
   await persist(app, input, result);
   return result;

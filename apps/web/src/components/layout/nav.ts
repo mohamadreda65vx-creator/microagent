@@ -1,5 +1,5 @@
 import { PLATFORMS } from '../../lib/platforms';
-import { BarChart3, BookOpen, GraduationCap, LayoutDashboard, Megaphone, Radio, Settings, Users, UserSquare2, Workflow, UsersRound, ShieldCheck, type LucideIcon } from 'lucide-react';
+import { BarChart3, BookOpen, GraduationCap, LayoutDashboard, Megaphone, MessagesSquare, Radio, Settings, Users, UserSquare2, Workflow, UsersRound, ShieldCheck, type LucideIcon } from 'lucide-react';
 import type { ChannelType, Permission } from '../../lib/types';
 
 export interface NavItem {
@@ -20,6 +20,7 @@ export const NAV: NavItem[] = [
   { to: '/app', label: 'Overview', icon: LayoutDashboard, permission: 'overview:read', end: true },
   { to: '/app/ai-employees', label: 'AI Employees', icon: Users, permission: 'ai_employees:read' },
   { to: '/app/channels', label: 'Channels', icon: Radio, permission: 'channels:read' },
+  { to: '/app/comments', label: 'Comments', icon: MessagesSquare, permission: 'channels:read' },
   ...PLATFORMS.map((p, i): NavItem => ({ to: `/app/inbox/${p.slug}`, label: p.label, icon: p.icon, permission: 'conversations:read', badge: p.type, group: i === 0 ? 'Conversations' : undefined })),
   { to: '/app/customers', label: 'Customers', icon: UserSquare2, permission: 'customers:read' },
   { to: '/app/campaigns', label: 'Campaigns', icon: Megaphone, permission: 'campaigns:read' },

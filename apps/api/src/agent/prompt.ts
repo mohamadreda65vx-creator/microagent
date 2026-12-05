@@ -37,7 +37,7 @@ export interface MediaRef { id: string; name: string; description: string; mime:
 
 const mediaKind = (m: string) => (m.startsWith('image/') ? 'image' : m.startsWith('video/') ? 'video' : 'file');
 
-export function buildSystemPrompt(e: EmployeeProfile, rules: EffectiveRule[], facts: KnowledgeItem[], style: EffectiveStyle, media: MediaRef[] = []): string {
+export function buildSystemPrompt(e: EmployeeProfile, rules: EffectiveRule[], facts: KnowledgeItem[], style: EffectiveStyle, media: MediaRef[] = [], surface: 'chat' | 'comment' = 'chat'): string {
   const perms = resolvePermissions(e.permissions);
   const tasks = e.tasks.map((t) => `- ${TASK_INFO[t as TaskKey]?.label ?? t}`).join('\n') || '- (none)';
   const behaviour = rules.filter((r) => r.category === 'behavior_update').map((r) => `- ${r.instruction}`);
@@ -61,6 +61,7 @@ export function buildSystemPrompt(e: EmployeeProfile, rules: EffectiveRule[], fa
     `\n## Your tasks\n${tasks}`,
     `\n## Facts you may use (confirmed by the business owner)\n${facts.length ? facts.map((f) => `- ${describeItem(f)}`).join('\n') : '- (no confirmed facts match this message)'}`,
     `\n## Hard rules about facts\n- Use ONLY the facts above for prices, offers, products, hours and policies.\n- NEVER invent or guess a price, a discount, an offer or stock/availability. If a fact is not listed, say you will check with the team.\n- You have NO access to live inventory. Do not say anything is in stock or out of stock.\n- Do not promise discounts unless a listed offer says so.`,
+    surface === 'comment' ? `\n## Where you are answering\nYou are replying to a PUBLIC comment under a social-media post; everyone can read it. Write 1-2 short, warm sentences. Never ask for or write phone numbers, addresses or other private details in public: invite the person to send a private message instead. If you cannot help with confidence, say the team will get back to them. Do not mention files or attachments.` : '',
     behaviour.length ? `\n## Behaviour rules from the owner\n${behaviour.join('\n')}` : '',
     workflow.length ? `\n## Workflow rules from the owner\n${workflow.join('\n')}` : '',
     `\n## Actions you may PROPOSE\nProposing is not doing: the platform decides. Never say an action is done unless it is allowed.\n${actions}`,

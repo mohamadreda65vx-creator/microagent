@@ -94,13 +94,13 @@ export class MetaPlatform {
   }
 
   /** Point the customer's app webhook at this channel and let Meta verify it (our GET handler answers the challenge). */
-  async registerOwnAppWebhook(type: 'messenger' | 'instagram', appId: string, appSecret: string, callbackUrl: string, verifyToken: string): Promise<void> {
+  async registerOwnAppWebhook(type: 'messenger' | 'instagram', appId: string, appSecret: string, callbackUrl: string, verifyToken: string, withComments = false): Promise<void> {
     const appToken = `${appId}|${appSecret}`;
     const q = new URLSearchParams({
       object: type === 'instagram' ? 'instagram' : 'page',
       callback_url: callbackUrl,
       verify_token: verifyToken,
-      fields: type === 'instagram' ? 'messages,messaging_postbacks,message_reactions' : 'messages,messaging_postbacks,message_deliveries,message_reads',
+      fields: (type === 'instagram' ? 'messages,messaging_postbacks,message_reactions' : 'messages,messaging_postbacks,message_deliveries,message_reads') + (withComments ? (type === 'instagram' ? ',comments' : ',feed') : ''),
       access_token: appToken,
     });
     await this.guard(() => http(`${this.graph(`/${appId}/subscriptions`)}?${q}`, { method: 'POST', secrets: [appSecret, appToken, verifyToken] }).catch((e) => { throw mapOwnAppError(e); }));
@@ -246,9 +246,13 @@ export class MetaConnector implements Connector {
       const sig = req.headers['x-hub-signature-256'];
       if (!this.platform.verifySignatureWith(_ctx.creds.appSecret, req.rawBody, Array.isArray(sig) ? sig[0] : sig)) throw new ChannelError('invalid_signature', 'Bad signature', { status: 401, retryable: false });
     }
-    const body = req.body as { entry?: Array<{ id?: string; messaging?: any[] }> } | undefined;
+    const body = req.body as { entry?: Array<{ id?: string; messaging?: any[]; changes?: any[] }> } | undefined;
     const events: WebhookEvent[] = [];
     for (const entry of body?.entry ?? []) {
+      for (const ch of entry.changes ?? []) {
+        const c = this.parseComment(_ctx, ch);
+        if (c) events.push(c);
+      }
       for (const ev of entry.messaging ?? []) {
         const sender = String(ev.sender?.id ?? '');
         if (ev.message) {
@@ -273,6 +277,68 @@ export class MetaConnector implements Connector {
       }
     }
     return events.length ? events : [{ kind: 'ignored', reason: 'no messaging events' }];
+  }
+
+  /** Facebook: field "feed" (item comment, verb add). Instagram: field "comments". Replies to comments and our own comments are ignored. */
+  private parseComment(ctx: ConnectorContext, change: { field?: string; value?: any }): WebhookEvent | null {
+    const v = change.value ?? {};
+    const own = new Set([ctx.creds.pageId, ctx.channel.externalAccountId].filter(Boolean).map(String));
+    if (this.type === 'messenger' && change.field === 'feed') {
+      if (v.item !== 'comment') return null;
+      if (v.verb !== 'add') return { kind: 'ignored', reason: `comment ${String(v.verb ?? 'event')} not used` };
+      const from = String(v.from?.id ?? '');
+      if (!v.comment_id || !from) return { kind: 'ignored', reason: 'comment without id or author' };
+      if (own.has(from)) return { kind: 'ignored', reason: 'our own comment' };
+      if (v.parent_id && String(v.parent_id) !== String(v.post_id)) return { kind: 'ignored', reason: 'reply to another comment' };
+      return { kind: 'comment', comment: { externalId: String(v.comment_id), postExternalId: v.post_id ? String(v.post_id) : null, authorExternalId: from, authorName: v.from?.name ? String(v.from.name) : undefined, text: String(v.message ?? '').trim(), at: new Date(Number(v.created_time) * 1000 || Date.now()) } };
+    }
+    if (this.type === 'instagram' && change.field === 'comments') {
+      const from = String(v.from?.id ?? '');
+      if (!v.id || !from) return { kind: 'ignored', reason: 'comment without id or author' };
+      if (own.has(from)) return { kind: 'ignored', reason: 'our own comment' };
+      if (v.parent_id) return { kind: 'ignored', reason: 'reply to another comment' };
+      return { kind: 'comment', comment: { externalId: String(v.id), postExternalId: v.media?.id ? String(v.media.id) : null, authorExternalId: from, authorName: v.from?.username ? String(v.from.username) : undefined, text: String(v.text ?? '').trim(), at: new Date() } };
+    }
+    return null;
+  }
+
+  /**
+   * Comments arrive through extra webhook fields. They are switched on ONLY when the business enables them, so a missing
+   * permission can never break the normal chat connection. Own-app channels re-register their own callback with the extra field.
+   */
+  async enableComments(ctx: ConnectorContext): Promise<void> {
+    const { pageId, pageToken, appId, appSecret, verifyToken } = ctx.creds;
+    if (!pageId || !pageToken) throw new ChannelError('not_connected', 'This channel has no page token', { status: 400 });
+    const missing = (e: unknown) => {
+      const code = (providerBody(e) as { error?: { code?: number } } | undefined)?.error?.code;
+      if (code === 10 || code === 200 || code === 299 || code === 190 || code === 100) throw new ChannelError('missing_permission', this.type === 'instagram' ? 'Meta did not allow comment access. Generate the token again with instagram_manage_comments and instagram_manage_messages, then reconnect.' : 'Meta did not allow comment access. Generate the Page token again with pages_manage_engagement, pages_read_user_content and pages_messaging, then reconnect.', { status: 400, retryable: false });
+      throw e;
+    };
+    if (appId && appSecret && verifyToken) {
+      await this.platform.registerOwnAppWebhook(this.type, appId, appSecret, ctx.webhookUrl, verifyToken, true).catch((e) => { throw e; });
+    }
+    if (this.type === 'messenger') {
+      await this.platform.guard(() => http(this.platform.graph(`/${pageId}/subscribed_apps`), { method: 'POST', headers: { authorization: `Bearer ${pageToken}` }, json: { subscribed_fields: ['messages', 'messaging_postbacks', 'message_deliveries', 'message_reads', 'feed'].join(',') }, secrets: [pageToken] }).catch(missing));
+    }
+  }
+
+  async replyToComment(ctx: ConnectorContext, commentId: string, text: string): Promise<SendResult> {
+    const { pageToken } = ctx.creds;
+    if (!pageToken) throw new ChannelError('not_connected', 'This channel has no page token');
+    const path = this.type === 'instagram' ? `/${commentId}/replies` : `/${commentId}/comments`;
+    const r = await this.platform.guard(() => http<{ id?: string }>(this.platform.graph(path), { method: 'POST', headers: { authorization: `Bearer ${pageToken}` }, json: { message: text }, secrets: [pageToken] }));
+    return { externalId: r.data?.id ?? null };
+  }
+
+  async privateReply(ctx: ConnectorContext, commentId: string, text: string): Promise<SendResult> {
+    const { pageId, pageToken } = ctx.creds;
+    if (!pageId || !pageToken) throw new ChannelError('not_connected', 'This channel has no page token');
+    const r = await this.platform.guard(() => http<{ message_id?: string }>(this.platform.graph(`/${this.type === 'instagram' ? ctx.channel.externalAccountId : pageId}/messages`), { method: 'POST', headers: { authorization: `Bearer ${pageToken}` }, json: { recipient: { comment_id: commentId }, message: { text } }, secrets: [pageToken] })).catch((e) => {
+      // The 24-hour chat-window wording does not apply here: a comment gets ONE private message, within 7 days.
+      if (e instanceof ChannelError && (e.code === 'outside_messaging_window' || e.code === 'recipient_not_found')) throw new ChannelError('private_reply_refused', 'Meta refused the private message. A comment can receive only one private message, within 7 days of the comment.', { retryable: false });
+      throw e;
+    });
+    return { externalId: r.data?.message_id ?? null };
   }
 
   async send(ctx: ConnectorContext, out: OutboundMessage): Promise<SendResult> {
@@ -311,13 +377,13 @@ export class MetaConnector implements Connector {
     if (!pageToken || !pageId) throw new ChannelError('not_connected', 'This channel has no page token');
     const igId = ctx.channel.externalAccountId;
     const first = this.type === 'instagram'
-      ? `${this.platform.graph(`/${igId}/media`)}?${new URLSearchParams({ fields: 'caption,timestamp,permalink', limit: String(Math.min(limit, 50)) })}`
-      : `${this.platform.graph(`/${pageId}/published_posts`)}?${new URLSearchParams({ fields: 'message,created_time,permalink_url', limit: String(Math.min(limit, 50)) })}`;
+      ? `${this.platform.graph(`/${igId}/media`)}?${new URLSearchParams({ fields: 'id,caption,timestamp,permalink', limit: String(Math.min(limit, 50)) })}`
+      : `${this.platform.graph(`/${pageId}/published_posts`)}?${new URLSearchParams({ fields: 'id,message,created_time,permalink_url', limit: String(Math.min(limit, 50)) })}`;
     const out: PostSummary[] = [];
     let url: string | undefined = first;
     for (let page = 0; url && out.length < limit && page < 6; page++) {
       const u: string = url;
-      const r: { data: { data?: Array<{ message?: string; caption?: string; created_time?: string; timestamp?: string; permalink_url?: string; permalink?: string }>; paging?: { next?: string } } } = await this.platform
+      const r: { data: { data?: Array<{ id?: string; message?: string; caption?: string; created_time?: string; timestamp?: string; permalink_url?: string; permalink?: string }>; paging?: { next?: string } } } = await this.platform
         .guard(() => http(u, { headers: { authorization: `Bearer ${pageToken}` }, secrets: [pageToken] }).catch((e) => {
           const code = (providerBody(e) as { error?: { code?: number } } | undefined)?.error?.code;
           if (code === 10 || code === 200 || code === 299 || code === 100) throw new ChannelError('missing_permission', this.type === 'instagram' ? 'Meta did not allow reading the posts. The token needs the instagram_basic permission.' : 'Meta did not allow reading the posts. The token needs the pages_read_engagement permission (add it when you generate the Page token).', { status: 400, retryable: false });
@@ -325,7 +391,7 @@ export class MetaConnector implements Connector {
         }));
       for (const p of r.data.data ?? []) {
         const text = String(p.message ?? p.caption ?? '').trim();
-        if (text) out.push({ text, url: p.permalink_url ?? p.permalink ?? null, at: p.created_time || p.timestamp ? new Date(String(p.created_time ?? p.timestamp)) : null });
+        if (text && p.id) out.push({ id: String(p.id), text, url: p.permalink_url ?? p.permalink ?? null, at: p.created_time || p.timestamp ? new Date(String(p.created_time ?? p.timestamp)) : null });
       }
       url = r.data.paging?.next && r.data.paging.next.startsWith('https://') ? r.data.paging.next : undefined;
     }
