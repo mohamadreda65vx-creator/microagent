@@ -37,7 +37,7 @@ function BusRide() {
   const smooth = useSpring(scrollYProgress, { stiffness: 140, damping: 30, mass: 0.35 });
   const [boarded, setBoarded] = useState(0);
   return (
-    <section ref={ref} className="relative h-[420vh] border-t border-mist-200" aria-label="Scroll to ride the MicroAgent bus">
+    <section ref={ref} className="relative h-[420vh]" aria-label="Scroll to ride the MicroAgent bus">
       <div className="sticky top-16 h-[calc(100dvh-4rem)] w-full overflow-hidden">
         <MicroBus mode="scroll" progress={smooth} onBoarded={setBoarded} className="absolute inset-0 size-full" />
         <div className="pointer-events-none absolute inset-x-0 top-0 h-48 bg-gradient-to-b from-white via-white/85 to-transparent" aria-hidden="true" />
@@ -88,6 +88,9 @@ export default function Landing() {
           </div>
         </div>
       </header>
+
+      {/* ───── Scroll ride (first screen) ───── */}
+      <BusRide />
 
       {/* ───── Hero ───── */}
       <section ref={heroRef} className="relative">
@@ -186,8 +189,6 @@ export default function Landing() {
           </div>
         </div>
       </section>
-
-      <BusRide />
 
       {/* ───── Features ───── */}
       <section id="features" className="border-y border-mist-200 bg-mist-50 py-24">

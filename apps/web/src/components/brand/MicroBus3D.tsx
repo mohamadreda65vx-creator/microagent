@@ -35,7 +35,7 @@ function makeTimeline(auto: boolean) {
   let T = 0;
   const add = (type: Seg['type'], dur: number, a: number, b: number, i?: number) => { segs.push({ type, t0: T, dur, a, b, i }); T += dur; };
   const bxs = STATION_X.map((x) => x - DOOR_X);
-  if (auto) { add('rest', 0.5, -9, -9); add('drive', 2.8, -9, bxs[0]!); } else add('drive', 2.6, bxs[0]! - 10, bxs[0]!);
+  if (auto) { add('rest', 0.5, -9, -9); add('drive', 2.8, -9, bxs[0]!); } else add('drive', 2.2, bxs[0]! - 5, bxs[0]!);
   for (let i = 0; i < 4; i++) { add('dwell', 3.2, bxs[i]!, bxs[i]!, i); if (i < 3) add('drive', 3.2, bxs[i]!, bxs[i + 1]!); }
   if (auto) { add('drive', 2.8, bxs[3]!, 38); add('rest', 0.4, 38, 38); }
   const S0 = [0, 1, 2, 3].map((i) => segs.find((s) => s.type === 'dwell' && s.i === i)!.t0);
@@ -260,7 +260,7 @@ export default function MicroBus3D({ mode, progress, theme = 'day', onBoarded, c
       g.add(pole, back, panel);
       g.position.set(x + 3.4, 0.16, 3.3);
       scene.add(g);
-      bench.position.set(x - 4.6, 0.16, 4.2);
+      bench.position.set(x - 4.6, 0.16, 6.2);
       scene.add(bench);
     });
 
