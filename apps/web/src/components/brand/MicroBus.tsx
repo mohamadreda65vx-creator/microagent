@@ -1,5 +1,6 @@
 import type { MotionValue } from 'motion/react';
-import { useEffect, useId, useRef } from 'react';
+import { lazy, Suspense, useEffect, useId, useRef, useState } from 'react';
+import { BUS_STOPS } from './busStops';
 
 /**
  * The MicroAgent micro-bus: a light "3D" (oblique projection) street scene drawn
@@ -10,12 +11,7 @@ import { useEffect, useId, useRef } from 'react';
  * No libraries, no WebGL.
  */
 
-export const BUS_STOPS = [
-  { name: 'Support', base: '#c96f8d', dark: '#912f50', sx: 300, g: 'chat' },
-  { name: 'Sales', base: '#912f50', dark: '#5c1932', sx: 560, g: 'bars' },
-  { name: 'Bookings', base: '#7d767b', dark: '#443f42', sx: 820, g: 'cal' },
-  { name: 'Follow-up', base: '#de9fb3', dark: '#ae4768', sx: 1080, g: 'bell' },
-] as const;
+export { BUS_STOPS };
 
 const L = 190;
 const H = 66;
@@ -218,7 +214,7 @@ interface Props {
   className?: string;
 }
 
-export function MicroBus({ mode, progress, staticAt = 0.55, theme = 'day', view = 330, onBoarded, className }: Props) {
+function MicroBusSvg({ mode, progress, staticAt = 0.55, theme = 'day', view = 330, onBoarded, className }: Props) {
   const uid = useId().replace(/[^a-zA-Z0-9]/g, '');
   const svgRef = useRef<SVGSVGElement>(null);
   const cbRef = useRef(onBoarded);
@@ -340,5 +336,28 @@ export function MicroBus({ mode, progress, staticAt = 0.55, theme = 'day', view 
       className={className}
       style={PALETTE[theme] as React.CSSProperties}
     />
+  );
+}
+
+const Scene3D = lazy(() => import('./MicroBus3D'));
+
+function webglOk() {
+  try {
+    const c = document.createElement('canvas');
+    return !!(c.getContext('webgl2') || c.getContext('webgl'));
+  } catch {
+    return false;
+  }
+}
+
+/** 3D (three.js, loaded on demand) when WebGL is available and motion is allowed; otherwise the lightweight SVG scene. */
+export function MicroBus(props: Props) {
+  const [gl] = useState(webglOk);
+  if (!gl || props.mode === 'static') return <MicroBusSvg {...props} />;
+  const mode = props.mode;
+  return (
+    <Suspense fallback={<div className={props.className} style={{ background: props.theme === 'night' ? '#2a0a16' : '#f6e4e9' }} />}>
+      <Scene3D mode={mode} progress={props.progress} theme={props.theme} onBoarded={props.onBoarded} className={props.className} />
+    </Suspense>
   );
 }

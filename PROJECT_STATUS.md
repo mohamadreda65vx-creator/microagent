@@ -183,3 +183,8 @@ Honest limits: Facebook Pages and Instagram only (TikTok, YouTube, X are not con
 - Landing: new sticky section `BusRide` (420vh) - scroll drives the ride (spring-smoothed). Reduced motion shows one static frame.
 - Login: night variant loops automatically in the side panel (static if reduced motion).
 - Limits: stations are fixed roles (Support/Sales/Bookings/Follow-up), not the tenant's real employees. Only checked visually in headless Chromium.
+
+### Micro-bus v2 (real 3D)
+- `MicroBus3D.tsx` (three.js, lazy chunk ~140 kB gzip, loaded only on landing/login): low-poly street with lighting + shadows, full-bleed. Landing: scroll drives the ride; login: night scene loops.
+- `MicroBus` picks 3D when WebGL exists, otherwise falls back to the SVG scene (also used for reduced motion).
+- Limits: checked only in headless Chromium (software GL); real-device performance not measured. Stations are fixed roles.
