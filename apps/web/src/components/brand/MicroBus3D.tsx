@@ -35,9 +35,9 @@ function makeTimeline(auto: boolean) {
   let T = 0;
   const add = (type: Seg['type'], dur: number, a: number, b: number, i?: number) => { segs.push({ type, t0: T, dur, a, b, i }); T += dur; };
   const bxs = STATION_X.map((x) => x - DOOR_X);
-  if (auto) { add('rest', 0.9, -16, -16); add('drive', 3.4, -16, bxs[0]!); } else add('drive', 2.6, bxs[0]! - 10, bxs[0]!);
+  if (auto) { add('rest', 0.5, -9, -9); add('drive', 2.8, -9, bxs[0]!); } else add('drive', 2.6, bxs[0]! - 10, bxs[0]!);
   for (let i = 0; i < 4; i++) { add('dwell', 3.2, bxs[i]!, bxs[i]!, i); if (i < 3) add('drive', 3.2, bxs[i]!, bxs[i + 1]!); }
-  if (auto) { add('drive', 3.6, bxs[3]!, 46); add('rest', 0.7, 46, 46); }
+  if (auto) { add('drive', 2.8, bxs[3]!, 38); add('rest', 0.4, 38, 38); }
   const S0 = [0, 1, 2, 3].map((i) => segs.find((s) => s.type === 'dwell' && s.i === i)!.t0);
   return { segs, total: T, S0, bxs };
 }
@@ -62,7 +62,7 @@ function windowTextures(base: string, night: boolean) {
     g.fillRect(0, 0, 64, 64);
     g.fillStyle = lit ? '#ffd9e4' : night ? '#2a0a16' : '#fbf4f6';
     g.globalAlpha = lit ? 1 : 0.85;
-    g.fillRect(14, 12, 36, 34);
+    g.fillRect(16, 14, 32, 28);
     const t = new THREE.CanvasTexture(c);
     t.wrapS = t.wrapT = THREE.RepeatWrapping;
     t.colorSpace = THREE.SRGBColorSpace;
@@ -208,7 +208,7 @@ export default function MicroBus3D({ mode, progress, theme = 'day', onBoarded, c
         const k = Math.floor(rand() * pal.length);
         const geo = new THREE.BoxGeometry(w, h, row.depth);
         const uv = geo.attributes.uv!;
-        for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * (w / 2.4), uv.getY(i) * (h / 2.4));
+        for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * (w / 3.4), uv.getY(i) * (h / 3.4));
         const ts = texSets[k]!;
         const mat = new THREE.MeshStandardMaterial({ map: ts.map, emissiveMap: ts.emissive, emissive: night ? new THREE.Color('#ffc2d3') : new THREE.Color('#000'), emissiveIntensity: night ? 0.9 : 0, roughness: 0.85 });
         const b = new THREE.Mesh(geo, mat);
@@ -372,7 +372,7 @@ export default function MicroBus3D({ mode, progress, theme = 'day', onBoarded, c
         let z = 3.7, sc = 1, yaw = 0.15, armR = 0.15, armL = -0.15, leg = 0, bob = Math.sin(clock * 2.4 + i) * 0.012, vis = true;
         const wave = -2.5 + Math.sin(clock * 9) * 0.35;
         if (tt < 0) {
-          if (mode === 'auto') sc = Math.min(1, tc / 0.9);
+          if (mode === 'auto' && tc < 0.9) sc = Math.min(1, tc / 0.9);
           if (bx > tl.bxs[i]! - 11 && bx < tl.bxs[i]! + 0.5) { armR = wave; yaw = 0.0; }
         } else if (tt < 0.4) { armR = wave; yaw = 0; }
         else if (tt < 1.8) {
@@ -404,7 +404,7 @@ export default function MicroBus3D({ mode, progress, theme = 'day', onBoarded, c
       camX = Number.isNaN(camX) || mode !== 'auto' ? target : camX + (target - camX) * Math.min(1, dt * 2.2);
       camera.aspect = aspect;
       camera.position.set(camX - 0.6 + Math.sin(clock * 0.4) * 0.05, 2.1 + dist * 0.02, BUS_Z + dist);
-      tmpLook.set(camX + 0.3, aspect < 1 ? 1.3 : 2.0, BUS_Z);
+      tmpLook.set(camX + 0.3, aspect < 1 ? 2.3 : 2.0, BUS_Z);
       camera.lookAt(tmpLook);
       camera.updateProjectionMatrix();
       sun.position.set(camX - 7, 16, 11);
@@ -424,7 +424,7 @@ export default function MicroBus3D({ mode, progress, theme = 'day', onBoarded, c
     let raf = 0, needs = true, visible = true;
     const io = new IntersectionObserver((e) => { visible = e[0]?.isIntersecting ?? true; }, { threshold: 0 });
     io.observe(host);
-    let lastP = -1, last = performance.now(), clock = 0.4, lastRender = 0;
+    let lastP = -1, last = performance.now(), clock = mode === 'auto' ? 3.2 : 0.4, lastRender = 0;
     const loop = (now: number) => {
       raf = requestAnimationFrame(loop);
       const dt = Math.min(0.05, (now - last) / 1000);

@@ -22,10 +22,10 @@ export function AuthLayout({ title, subtitle, children, footer }: { title: strin
         </div>
       </div>
       <aside className="relative hidden overflow-hidden bg-burgundy-950 lg:block" aria-hidden="true">
-        <MicroBus mode={reduce ? 'static' : 'auto'} theme="night" view={430} className="absolute inset-0 size-full" />
-        <div className="relative bg-gradient-to-b from-burgundy-950 via-burgundy-950/90 to-transparent px-12 pt-16 pb-16 text-center">
-          <p className="font-display text-3xl font-semibold text-white">Your next hire never sleeps.</p>
-          <p className="mx-auto mt-3 max-w-xs text-sm text-burgundy-100/80">Create AI employees, teach them your business and manage them from one workspace.</p>
+        <MicroBus mode={reduce ? 'static' : 'auto'} theme="day" view={430} className="absolute inset-0 size-full" />
+        <div className="relative bg-gradient-to-b from-white via-white/85 to-transparent px-12 pt-16 pb-16 text-center">
+          <p className="font-display text-3xl font-semibold text-burgundy-950">Your next hire never sleeps.</p>
+          <p className="mx-auto mt-3 max-w-xs text-sm text-mist-600">Create AI employees, teach them your business and manage them from one workspace.</p>
         </div>
       </aside>
     </div>
