@@ -1,9 +1,10 @@
-import { motion, useReducedMotion, useScroll, useTransform } from 'motion/react';
+import { motion, useReducedMotion, useScroll, useSpring, useTransform } from 'motion/react';
 import { ArrowRight, BookOpen, Check, GraduationCap, LineChart, MessageSquare, Radio, Sparkles, Users, Workflow } from 'lucide-react';
-import { useRef } from 'react';
+import { useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { AnimatedAgent } from '../components/brand/AnimatedAgent';
 import { Logo } from '../components/brand/Logo';
+import { BUS_STOPS, MicroBus } from '../components/brand/MicroBus';
 import { Reveal } from '../components/Reveal';
 import { Button } from '../components/ui/primitives';
 
@@ -28,6 +29,37 @@ const steps = [
   { n: '02', title: 'Hire your first AI employee', text: 'Give it a name, a job title and a description of what it should do.' },
   { n: '03', title: 'Teach, correct, improve', text: 'Add your business knowledge, review conversations and correct answers as you go.' },
 ];
+
+
+function BusRide() {
+  const reduce = useReducedMotion();
+  const ref = useRef<HTMLElement>(null);
+  const { scrollYProgress } = useScroll({ target: ref, offset: ['start start', 'end end'] });
+  const smooth = useSpring(scrollYProgress, { stiffness: 140, damping: 30, mass: 0.35 });
+  const [boarded, setBoarded] = useState(0);
+  return (
+    <section ref={ref} className={`relative border-t border-mist-200 ${reduce ? '' : 'h-[420vh]'}`} aria-label="Scroll to ride the MicroAgent bus">
+      <div className={`${reduce ? 'relative h-[560px]' : 'sticky top-16 h-[calc(100dvh-4rem)]'} overflow-hidden`}>
+        {reduce ? <MicroBus mode="static" staticAt={0.62} className="absolute inset-0 size-full" /> : <MicroBus mode="scroll" progress={smooth} onBoarded={setBoarded} className="absolute inset-0 size-full" />}
+        <div className="pointer-events-none absolute inset-x-0 top-0 h-48 bg-gradient-to-b from-white via-white/85 to-transparent" aria-hidden="true" />
+        <div className="absolute inset-x-0 top-0 mx-auto max-w-3xl px-5 pt-8 text-center">
+          <p className="text-sm font-semibold tracking-wide text-burgundy-600 uppercase">Every stop, a new hire</p>
+          <h2 className="mt-2 text-3xl font-semibold text-balance text-burgundy-950 sm:text-5xl">Scroll to pick up your AI team</h2>
+          <p className="mx-auto mt-3 max-w-xl text-pretty text-mist-600">Support, sales, bookings and follow-up. Each one boards at its own stop and rides with you.</p>
+        </div>
+        <div className="absolute inset-x-0 bottom-4 flex flex-wrap items-center justify-center gap-2 px-4">
+          {BUS_STOPS.map((s, i) => (
+            <span key={s.name} className={`flex items-center gap-2 rounded-full border px-3.5 py-1.5 text-[13px] font-medium shadow-soft backdrop-blur transition-colors ${i < boarded || reduce ? 'border-burgundy-600 bg-burgundy-700 text-white' : 'border-mist-200 bg-white/90 text-mist-600'}`}>
+              <span className="size-2 rounded-full" style={{ background: s.base }} />
+              {s.name}
+              {i < boarded || reduce ? <Check className="size-3.5" /> : null}
+            </span>
+          ))}
+        </div>
+      </div>
+    </section>
+  );
+}
 
 export default function Landing() {
   const reduce = useReducedMotion();
@@ -155,6 +187,8 @@ export default function Landing() {
           </div>
         </div>
       </section>
+
+      <BusRide />
 
       {/* ───── Features ───── */}
       <section id="features" className="border-y border-mist-200 bg-mist-50 py-24">

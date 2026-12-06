@@ -1,8 +1,8 @@
 import { motion, useReducedMotion } from 'motion/react';
 import type { ReactNode } from 'react';
 import { Link } from 'react-router-dom';
-import { AnimatedAgent } from '../../components/brand/AnimatedAgent';
 import { Logo } from '../../components/brand/Logo';
+import { MicroBus } from '../../components/brand/MicroBus';
 
 export function AuthLayout({ title, subtitle, children, footer }: { title: string; subtitle?: string; children: ReactNode; footer?: ReactNode }) {
   const reduce = useReducedMotion();
@@ -22,12 +22,10 @@ export function AuthLayout({ title, subtitle, children, footer }: { title: strin
         </div>
       </div>
       <aside className="relative hidden overflow-hidden bg-burgundy-950 lg:block" aria-hidden="true">
-        <div className="absolute -top-32 -left-24 size-[420px] rounded-full bg-burgundy-700/50 blur-3xl" />
-        <div className="absolute -right-24 -bottom-24 size-[380px] rounded-full bg-burgundy-600/30 blur-3xl" />
-        <div className="relative flex h-full flex-col items-center justify-center px-12 text-center">
-          <AnimatedAgent className="w-72" />
-          <p className="mt-8 font-display text-2xl font-semibold text-white">Your next hire never sleeps.</p>
-          <p className="mt-2 max-w-xs text-sm text-burgundy-100/80">Create AI employees, teach them your business and manage them from one workspace.</p>
+        <MicroBus mode={reduce ? 'static' : 'auto'} theme="night" view={430} className="absolute inset-0 size-full" />
+        <div className="relative bg-gradient-to-b from-burgundy-950 via-burgundy-950/90 to-transparent px-12 pt-16 pb-16 text-center">
+          <p className="font-display text-3xl font-semibold text-white">Your next hire never sleeps.</p>
+          <p className="mx-auto mt-3 max-w-xs text-sm text-burgundy-100/80">Create AI employees, teach them your business and manage them from one workspace.</p>
         </div>
       </aside>
     </div>

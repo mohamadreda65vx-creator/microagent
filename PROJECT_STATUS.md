@@ -176,3 +176,10 @@ Done and tested (356 API tests; web typecheck + build clean). New "Comments" pag
 - AI replies for unmatched comments (opt-in): public-comment prompt (short, nothing private, no files), same guards; any block / hand-off / AI error → "Needs a person" and nothing is posted; capped at 60/hour/channel.
 - Activity tab lists every comment with status, rule, what was sent, errors.
 Honest limits: Facebook Pages and Instagram only (TikTok, YouTube, X are not connected); Meta allows ONE private message per comment within 7 days; token needs pages_manage_engagement + pages_read_user_content (+ pages_messaging) / instagram_manage_comments (+ instagram_manage_messages); Meta App Review may be required for comments from the public; Arabic broken plurals are separate keywords; nothing verified against real Meta (tested with a fake Graph server); UI type-checked/built but not visually inspected.
+
+
+## Micro-bus scene (landing + login)
+- `apps/web/src/components/brand/MicroBus.tsx`: plain-SVG oblique "light 3D" street scene (no libs/WebGL). Bus stops at 4 stations, an AI employee boards at each.
+- Landing: new sticky section `BusRide` (420vh) - scroll drives the ride (spring-smoothed). Reduced motion shows one static frame.
+- Login: night variant loops automatically in the side panel (static if reduced motion).
+- Limits: stations are fixed roles (Support/Sales/Bookings/Follow-up), not the tenant's real employees. Only checked visually in headless Chromium.
