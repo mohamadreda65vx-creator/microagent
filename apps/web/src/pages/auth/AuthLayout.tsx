@@ -7,13 +7,14 @@ import { MicroBus } from '../../components/brand/MicroBus';
 export function AuthLayout({ title, subtitle, children, footer }: { title: string; subtitle?: string; children: ReactNode; footer?: ReactNode }) {
   const reduce = useReducedMotion();
   return (
-    <div className="grid min-h-dvh lg:grid-cols-[minmax(0,1fr)_minmax(0,0.9fr)]">
-      <div className="flex flex-col px-5 py-8 sm:px-10">
-        <Link to="/" aria-label="MicroAgent home" className="w-fit">
+    <div className="relative min-h-dvh overflow-hidden bg-burgundy-50">
+      <MicroBus mode={reduce ? 'static' : 'auto'} theme="day" offset={4.5} className="absolute inset-0 size-full" />
+      <div className="relative z-10 flex min-h-dvh flex-col px-5 py-6 sm:px-10">
+        <Link to="/" aria-label="MicroAgent home" className="w-fit rounded-2xl bg-white/85 px-3 py-2 shadow-soft backdrop-blur-xl">
           <Logo />
         </Link>
-        <div className="flex flex-1 items-center justify-center py-10">
-          <motion.div initial={reduce ? false : { opacity: 0, y: 18 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.5, ease: [0.22, 1, 0.36, 1] }} className="w-full max-w-[400px]">
+        <div className="flex flex-1 items-center justify-center py-8 lg:justify-start lg:pl-[7vw]">
+          <motion.div initial={reduce ? false : { opacity: 0, y: 18 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.5, ease: [0.22, 1, 0.36, 1] }} className="w-full max-w-[440px] rounded-3xl border border-white/70 bg-white/90 p-7 shadow-lift backdrop-blur-xl sm:p-9">
             <h1 className="text-3xl font-semibold text-burgundy-950">{title}</h1>
             {subtitle ? <p className="mt-2 text-[15px] text-mist-600">{subtitle}</p> : null}
             <div className="mt-8">{children}</div>
@@ -21,13 +22,6 @@ export function AuthLayout({ title, subtitle, children, footer }: { title: strin
           </motion.div>
         </div>
       </div>
-      <aside className="relative hidden overflow-hidden bg-burgundy-950 lg:block" aria-hidden="true">
-        <MicroBus mode={reduce ? 'static' : 'auto'} theme="day" view={430} className="absolute inset-0 size-full" />
-        <div className="relative bg-gradient-to-b from-white via-white/85 to-transparent px-12 pt-16 pb-16 text-center">
-          <p className="font-display text-3xl font-semibold text-burgundy-950">Your next hire never sleeps.</p>
-          <p className="mx-auto mt-3 max-w-xs text-sm text-mist-600">Create AI employees, teach them your business and manage them from one workspace.</p>
-        </div>
-      </aside>
     </div>
   );
 }

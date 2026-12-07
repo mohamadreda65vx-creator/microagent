@@ -208,6 +208,7 @@ interface Props {
   /** static mode: where in the ride, 0..1 */
   staticAt?: number;
   theme?: Theme;
+  offset?: number;
   /** world height shown, in scene units: smaller = closer (default 330) */
   view?: number;
   onBoarded?: (n: number) => void;
@@ -357,7 +358,7 @@ export function MicroBus(props: Props) {
   const mode = props.mode;
   return (
     <Suspense fallback={<div className={props.className} style={{ background: props.theme === 'night' ? '#2a0a16' : '#f6e4e9' }} />}>
-      <Scene3D mode={mode} progress={props.progress} theme={props.theme} onBoarded={props.onBoarded} className={props.className} />
+      <Scene3D mode={mode} progress={props.progress} theme={props.theme} offset={props.offset} onBoarded={props.onBoarded} className={props.className} />
     </Suspense>
   );
 }

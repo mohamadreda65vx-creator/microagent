@@ -14,6 +14,8 @@ export interface Props {
   mode: 'scroll' | 'auto';
   progress?: MotionValue<number>;
   theme?: 'day' | 'night';
+  /** shift the bus to the right of the screen by this many metres (wide screens only) */
+  offset?: number;
   onBoarded?: (n: number) => void;
   className?: string;
 }
@@ -131,7 +133,7 @@ function makeAgent(base: string, dark: string) {
 }
 
 /* ───────── component ───────── */
-export default function MicroBus3D({ mode, progress, theme = 'day', onBoarded, className }: Props) {
+export default function MicroBus3D({ mode, progress, theme = 'day', offset = 0, onBoarded, className }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
   const cbRef = useRef(onBoarded);
   cbRef.current = onBoarded;
@@ -403,8 +405,9 @@ export default function MicroBus3D({ mode, progress, theme = 'day', onBoarded, c
       const target = mode === 'auto' ? Math.max(2, Math.min(26, bx + 1.4)) : bx + 1.4;
       camX = Number.isNaN(camX) || mode !== 'auto' ? target : camX + (target - camX) * Math.min(1, dt * 2.2);
       camera.aspect = aspect;
-      camera.position.set(camX - 0.6 + Math.sin(clock * 0.4) * 0.05, 2.1 + dist * 0.02, BUS_Z + dist);
-      tmpLook.set(camX + 0.3, aspect < 1 ? 2.3 : 2.0, BUS_Z);
+      const sh = aspect > 1.3 ? offset : 0;
+      camera.position.set(camX - 0.6 - sh + Math.sin(clock * 0.4) * 0.05, 2.1 + dist * 0.02, BUS_Z + dist);
+      tmpLook.set(camX + 0.3 - sh, aspect < 1 ? 2.3 : 2.0, BUS_Z);
       camera.lookAt(tmpLook);
       camera.updateProjectionMatrix();
       sun.position.set(camX - 7, 16, 11);
@@ -451,7 +454,7 @@ export default function MicroBus3D({ mode, progress, theme = 'day', onBoarded, c
       renderer.forceContextLoss();
       renderer.domElement.remove();
     };
-  }, [mode, progress, theme]);
+  }, [mode, progress, theme, offset]);
 
   return <div ref={hostRef} className={className} role="img" aria-label="A MicroAgent micro-bus stopping at four stations and picking up an AI employee at each one" />;
 }
