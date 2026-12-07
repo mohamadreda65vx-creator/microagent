@@ -4,6 +4,7 @@ import { useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { AnimatedAgent } from '../components/brand/AnimatedAgent';
 import { Logo } from '../components/brand/Logo';
+import { SceneThemeToggle, useSceneTheme } from '../components/brand/SceneThemeToggle';
 import { BUS_STOPS, MicroBus } from '../components/brand/MicroBus';
 import { Reveal } from '../components/Reveal';
 import { Button } from '../components/ui/primitives';
@@ -36,19 +37,22 @@ function BusRide() {
   const { scrollYProgress } = useScroll({ target: ref, offset: ['start start', 'end end'] });
   const smooth = useSpring(scrollYProgress, { stiffness: 140, damping: 30, mass: 0.35 });
   const [boarded, setBoarded] = useState(0);
+  const [theme, toggleTheme] = useSceneTheme();
+  const night = theme === 'night';
   return (
     <section ref={ref} className="relative h-[420vh]" aria-label="Scroll to ride the MicroAgent bus">
       <div className="sticky top-16 h-[calc(100dvh-4rem)] w-full overflow-hidden">
-        <MicroBus mode="scroll" progress={smooth} onBoarded={setBoarded} className="absolute inset-0 size-full" />
-        <div className="pointer-events-none absolute inset-x-0 top-0 h-48 bg-gradient-to-b from-white via-white/85 to-transparent" aria-hidden="true" />
+        <MicroBus mode="scroll" progress={smooth} theme={theme} onBoarded={setBoarded} className="absolute inset-0 size-full" />
+        <div className={`pointer-events-none absolute inset-x-0 top-0 h-48 bg-gradient-to-b ${night ? 'from-burgundy-950 via-burgundy-950/80' : 'from-white via-white/85'} to-transparent`} aria-hidden="true" />
         <div className="absolute inset-x-0 top-0 mx-auto max-w-3xl px-5 pt-8 text-center">
-          <p className="text-sm font-semibold tracking-wide text-burgundy-600 uppercase">Every stop, a new hire</p>
-          <h2 className="mt-2 text-3xl font-semibold text-balance text-burgundy-950 sm:text-5xl">Scroll to pick up your AI team</h2>
-          <p className="mx-auto mt-3 max-w-xl text-pretty text-mist-600">Support, sales, bookings and follow-up. Each one boards at its own stop and rides with you.</p>
+          <p className={`text-sm font-semibold tracking-wide uppercase ${night ? 'text-burgundy-300' : 'text-burgundy-600'}`}>Every stop, a new hire</p>
+          <h2 className={`mt-2 text-3xl font-semibold text-balance sm:text-5xl ${night ? 'text-white' : 'text-burgundy-950'}`}>Scroll to pick up your AI team</h2>
+          <p className={`mx-auto mt-3 max-w-xl text-pretty ${night ? 'text-burgundy-100/80' : 'text-mist-600'}`}>Support, sales, bookings and follow-up. Each one boards at its own stop and rides with you.</p>
         </div>
+        <SceneThemeToggle theme={theme} onToggle={toggleTheme} className="absolute top-4 right-4 z-10" />
         <div className="absolute inset-x-0 bottom-4 flex flex-wrap items-center justify-center gap-2 px-4">
           {BUS_STOPS.map((s, i) => (
-            <span key={s.name} className={`flex items-center gap-2 rounded-full border px-3.5 py-1.5 text-[13px] font-medium shadow-soft backdrop-blur transition-colors ${i < boarded ? 'border-burgundy-600 bg-burgundy-700 text-white' : 'border-mist-200 bg-white/90 text-mist-600'}`}>
+            <span key={s.name} className={`flex items-center gap-2 rounded-full border px-3.5 py-1.5 text-[13px] font-medium shadow-soft backdrop-blur transition-colors ${i < boarded ? 'border-burgundy-600 bg-burgundy-700 text-white' : night ? 'border-burgundy-800 bg-burgundy-950/75 text-mist-200' : 'border-mist-200 bg-white/90 text-mist-600'}`}>
               <span className="size-2 rounded-full" style={{ background: s.base }} />
               {s.name}
               {i < boarded ? <Check className="size-3.5" /> : null}

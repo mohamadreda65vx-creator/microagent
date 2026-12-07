@@ -47,7 +47,7 @@ function makeTimeline(auto: boolean) {
 /* ───────── theme ───────── */
 const THEMES = {
   day: { skyTop: '#fdf7f9', skyBottom: '#f1dde4', fog: '#f1dde4', hemiSky: '#ffffff', hemiGround: '#e6cdd6', hemi: 1.45, sun: '#fff1ea', sunI: 2.9, road: '#524c50', walk: '#f1eeef', curb: '#d9d4d7', far: '#e7e2e5', night: 0, exposure: 1.18 },
-  night: { skyTop: '#1b0710', skyBottom: '#5c1932', fog: '#3a0f22', hemiSky: '#c96f8d', hemiGround: '#1d1a1c', hemi: 0.75, sun: '#edc8d3', sunI: 0.9, road: '#252124', walk: '#3b3538', curb: '#4a4448', far: '#2c282a', night: 1, exposure: 1.1 },
+  night: { skyTop: '#1b0710', skyBottom: '#5c1932', fog: '#3a0f22', hemiSky: '#c96f8d', hemiGround: '#1d1a1c', hemi: 1.25, sun: '#edc8d3', sunI: 1.5, road: '#252124', walk: '#3b3538', curb: '#4a4448', far: '#2c282a', night: 1, exposure: 1.2 },
 } as const;
 
 const BUILD_PALETTES: Record<'day' | 'night', string[]> = {
