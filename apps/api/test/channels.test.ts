@@ -436,12 +436,11 @@ describe('Channels & conversations (Part 3)', () => {
       assert.equal((await messagesOf(ch.id))[1].status, 'read', 'a late "delivered" never downgrades "read"');
     });
 
-    it('no duplicates on replay; own messages, groups and broadcasts ignored', async () => {
+    it('no duplicates on replay; groups and broadcasts ignored', async () => {
       const calls = chatCount();
       const before = (await messagesOf(ch.id)).length;
       const dup = evoMsg(instance, '201001234567@s.whatsapp.net', 'WA-IN-1', 'How much is the latte?');
       await Promise.all([1, 2, 3].map(() => evoHook(key, secret, dup)));
-      await evoHook(key, secret, evoMsg(instance, '201001234567@s.whatsapp.net', 'WA-OWN', 'sent from my phone', { key: { remoteJid: '201001234567@s.whatsapp.net', fromMe: true, id: 'WA-OWN' } }));
       await evoHook(key, secret, evoMsg(instance, '1203@g.us', 'WA-GRP', 'group'));
       await evoHook(key, secret, evoMsg(instance, 'status@broadcast', 'WA-ST', 'status'));
       await settle();

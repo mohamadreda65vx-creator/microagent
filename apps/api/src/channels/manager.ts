@@ -18,6 +18,7 @@ import {
   type Connector,
   type ConnectorContext,
   type InboundMessage,
+  type OwnMessage,
   type OutboundFile,
   type Provider,
   type WebhookEvent,
@@ -424,6 +425,13 @@ export class ChannelManager {
             if (r.duplicate) { sum.duplicates++; await this.logEvent(tenantId, ch.id, 'message', 'duplicate', ev.message.externalId); } else { sum.processed++; await this.logEvent(tenantId, ch.id, 'message', 'processed'); }
             break;
           }
+          case 'owner_message': {
+            const r = await this.ingestOwnMessage(tenantId, ch, ev.message);
+            if (r === 'recorded') { sum.processed++; await this.logEvent(tenantId, ch.id, 'owner_message', 'processed'); }
+            else if (r === 'duplicate') { sum.duplicates++; await this.logEvent(tenantId, ch.id, 'owner_message', 'duplicate', ev.message.externalId); }
+            else { sum.ignored++; await this.logEvent(tenantId, ch.id, 'owner_message', 'ignored', 'no conversation with this contact yet'); }
+            break;
+          }
           case 'comment': {
             if (!ch.commentsEnabled) { sum.ignored++; await this.logEvent(tenantId, ch.id, 'comment', 'ignored', 'comment replies are off'); break; }
             const id = await this.comments.record(tenantId, ch.id, ev.comment);
@@ -493,6 +501,7 @@ export class ChannelManager {
       const contact = ct.rows[0];
       await c.query(`INSERT INTO conversations (tenant_id, channel_id, platform, contact_id, employee_id) VALUES ($1, $2, $3, $4, $5) ON CONFLICT (channel_id, contact_id) DO NOTHING`, [tenantId, ch.id, ch.type, contact.id, ch.employeeId]);
       const cv = (await c.query('SELECT id, handler, status FROM conversations WHERE channel_id = $1 AND contact_id = $2', [ch.id, contact.id])).rows[0];
+      const first = ((await c.query('SELECT 1 FROM messages WHERE conversation_id = $1 LIMIT 1', [cv.id])).rowCount ?? 0) === 0;
       const optOut = isOptOut(m.text);
       const aiState = !optOut && cv.handler === 'ai' && ch.employeeId && ch.autoReply ? 'pending' : 'skipped';
       const ins = await c.query(
@@ -523,14 +532,93 @@ export class ChannelManager {
            health_status = CASE WHEN status = 'awaiting_approval' THEN 'healthy' ELSE health_status END WHERE id = $1`,
         [ch.id],
       );
-      return { duplicate: false as const, conversationId: cv.id as string, messageId: ins.rows[0].id as string, aiPending: aiState === 'pending', needsProfile: contact.created && !contact.name, isNew: !!contact.created, contactId: contact.id as string };
+      return { duplicate: false as const, first, conversationId: cv.id as string, messageId: ins.rows[0].id as string, aiPending: aiState === 'pending', needsProfile: contact.created && !contact.name, isNew: !!contact.created, contactId: contact.id as string };
     });
     if (res.duplicate) return { duplicate: true };
     if (res.needsProfile) void this.track(this.fetchProfile(tenantId, ch, res.contactId, m.contactExternalId));
+    // First time we see this conversation: read what was said BEFORE (the owner's own messages, older chat) so the AI does not answer blind.
+    if (res.first) await this.backfillHistory(tenantId, ch, res.conversationId, m.contactExternalId, m.at);
     if (res.aiPending) this.enqueueAi(tenantId, res.conversationId, ch.replyDelaySeconds ?? 0);
     if (res.isNew) this.app.workflows.fire(tenantId, 'new_contact', { platform: ch.type, conversationId: res.conversationId, contactId: res.contactId, channelId: ch.id, text: m.text, dedupe: `new_contact:${res.contactId}` });
     if (!isOptOut(m.text)) this.app.workflows.fire(tenantId, 'message_received', { platform: ch.type, conversationId: res.conversationId, contactId: res.contactId, channelId: ch.id, text: m.text, dedupe: `msg:${res.messageId}` });
     return { duplicate: false, conversationId: res.conversationId, messageId: res.messageId };
+  }
+
+  /**
+   * A message the business sent itself (phone, WhatsApp Web, Page inbox). It is stored as a human message so the AI employee knows
+   * what the customer was already told. It does NOT take the conversation over. Chats with people who never wrote to this channel are
+   * not imported (the owner's personal chats must not appear in the inbox): their history is read when they first write.
+   */
+  async ingestOwnMessage(tenantId: string, ch: ChannelRecord, m: OwnMessage): Promise<'recorded' | 'duplicate' | 'ignored'> {
+    return this.tx(tenantId, async (c) => {
+      const cv = (
+        await c.query(`SELECT cv.id FROM conversations cv JOIN contacts ct ON ct.id = cv.contact_id WHERE cv.channel_id = $1 AND ct.external_id = $2`, [ch.id, m.contactExternalId])
+      ).rows[0];
+      if (!cv) return 'ignored' as const;
+      const seen = await c.query(`SELECT 1 FROM messages WHERE channel_id = $1 AND direction = 'out' AND external_id = $2`, [ch.id, m.externalId]);
+      if (seen.rowCount) return 'duplicate' as const;
+      // The provider also echoes what THIS platform sent: the echo can arrive before our own row got its provider id.
+      if (m.text) {
+        const ours = await c.query(
+          `SELECT 1 FROM messages WHERE conversation_id = $1 AND direction = 'out' AND external_id IS NULL AND body = $2 AND created_at > now() - interval '5 minutes' LIMIT 1`,
+          [cv.id, m.text.slice(0, 8000)],
+        );
+        if (ours.rowCount) return 'duplicate' as const;
+      }
+      const at = new Date(Math.min(m.at.getTime(), Date.now()));
+      const ins = await c.query(
+        `INSERT INTO messages (tenant_id, channel_id, conversation_id, direction, sender_type, external_id, body, attachments, status, meta, created_at, sent_at)
+         VALUES ($1, $2, $3, 'out', 'human', $4, $5, $6, 'sent', $7, $8, $8)
+         ON CONFLICT (channel_id, direction, external_id) WHERE external_id IS NOT NULL DO NOTHING RETURNING id`,
+        [tenantId, ch.id, cv.id, m.externalId, m.text.slice(0, 8000), JSON.stringify(m.attachments), JSON.stringify({ source: 'phone', providerAt: m.at.toISOString() }), at],
+      );
+      if (!ins.rows[0]) return 'duplicate' as const;
+      // The owner already answered what the customer wrote before this: the AI must not answer it a second time.
+      await c.query(`UPDATE messages SET ai_state = 'skipped' WHERE conversation_id = $1 AND ai_state = 'pending' AND (meta ->> 'providerAt')::timestamptz <= $2`, [cv.id, m.at]);
+      await c.query(
+        `UPDATE conversations SET last_message_preview = CASE WHEN $2 >= last_message_at THEN $3 ELSE last_message_preview END, last_message_at = GREATEST(last_message_at, $2) WHERE id = $1`,
+        [cv.id, at, preview(m.text, m.attachments)],
+      );
+      return 'recorded' as const;
+    });
+  }
+
+  /**
+   * Import the earlier messages of a chat (both directions) that happened before this conversation existed here.
+   * Only messages OLDER than "before" are imported, so a message still on its way through the webhook is never swallowed as a duplicate.
+   * Best effort: a provider that cannot return history, or is slow, simply means the AI starts from the first message.
+   */
+  private async backfillHistory(tenantId: string, ch: ChannelRecord, conversationId: string, contactExternalId: string, before: Date): Promise<number> {
+    try {
+      const connector = this.connectorOf(ch);
+      if (!connector.history) return 0;
+      let timer: NodeJS.Timeout | undefined;
+      const items = await Promise.race([
+        connector.history(this.context(ch), contactExternalId, 40),
+        new Promise<never>((_, rej) => { timer = setTimeout(() => rej(new Error('history timeout')), 8000); }),
+      ]).finally(() => clearTimeout(timer));
+      const old = items.filter((h) => h.at.getTime() < before.getTime());
+      if (!old.length) return 0;
+      return await this.tx(tenantId, async (c) => {
+        let n = 0;
+        for (const h of old) {
+          const at = new Date(Math.min(h.at.getTime(), Date.now()));
+          const out = h.fromMe;
+          const r = await c.query(
+            `INSERT INTO messages (tenant_id, channel_id, conversation_id, direction, sender_type, external_id, body, attachments, status, ai_state, meta, created_at, sent_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+             ON CONFLICT (channel_id, direction, external_id) WHERE external_id IS NOT NULL DO NOTHING`,
+            [tenantId, ch.id, conversationId, out ? 'out' : 'in', out ? 'human' : 'customer', h.externalId, h.text.slice(0, 8000), JSON.stringify(h.attachments), out ? 'sent' : 'received', out ? null : 'skipped',
+              JSON.stringify({ source: out ? 'history' : undefined, history: true, providerAt: h.at.toISOString() }), at, out ? at : null],
+          );
+          n += r.rowCount ?? 0;
+        }
+        return n;
+      });
+    } catch (e) {
+      this.app.log.warn({ err: e, channel: ch.id }, 'could not read earlier messages of this chat');
+      return 0;
+    }
   }
 
   private async fetchProfile(tenantId: string, ch: ChannelRecord, contactId: string, externalId: string) {
@@ -582,12 +670,16 @@ export class ChannelManager {
       }
       const hist = (
         await c.query(
-          `SELECT direction, body FROM messages WHERE conversation_id = $1 AND ai_state IS DISTINCT FROM 'pending' AND status <> 'failed' AND sender_type <> 'system' AND body <> ''
-           ORDER BY created_at DESC, id DESC LIMIT 20`,
+          `SELECT direction, body, attachments FROM messages WHERE conversation_id = $1 AND ai_state IS DISTINCT FROM 'pending' AND status <> 'failed' AND sender_type <> 'system'
+             AND (body <> '' OR jsonb_array_length(attachments) > 0)
+           ORDER BY created_at DESC, id DESC LIMIT 40`,
           [conversationId],
         )
       ).rows.reverse();
-      const history: ChatMessage[] = hist.map((h: { direction: string; body: string }) => ({ role: h.direction === 'in' ? 'user' : 'assistant', content: h.body }));
+      const history: ChatMessage[] = hist.map((h: { direction: string; body: string; attachments: AttachmentMeta[] }) => ({
+        role: h.direction === 'in' ? 'user' : 'assistant',
+        content: h.body || `[${h.attachments.map((a) => a.kind).join(', ') || 'file'} sent]`,
+      }));
       const text = pending.map((p: { body: string; attachments: AttachmentMeta[] }) => p.body || `[the customer sent ${p.attachments.map((a) => a.kind).join(', ') || 'a file'}]`).join('\n');
       return { employeeId: cv.employeeId as string, ids, history, text };
     });

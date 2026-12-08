@@ -7,6 +7,7 @@ import {
   type Connector,
   type ConnectorContext,
   type ConnectResult,
+  type HistoryMessage,
   type HealthResult,
   type InboundMessage,
   type OutboundMessage,
@@ -61,7 +62,7 @@ export class EvolutionConnector implements Connector {
     const secret = randomBytes(24).toString('base64url');
     const r = await this.call<{ qrcode?: { base64?: string } }>('/instance/create', {
       method: 'POST',
-      json: { instanceName: instance, qrcode: true, integration: 'WHATSAPP-BAILEYS', webhook: this.webhookConfig(ctx, secret) },
+      json: { instanceName: instance, qrcode: true, integration: 'WHATSAPP-BAILEYS', syncFullHistory: true, webhook: this.webhookConfig(ctx, secret) },
     });
     let qr = r.data?.qrcode?.base64;
     if (!qr) qr = (await this.fetchQr(instance)).qr;
@@ -88,7 +89,7 @@ export class EvolutionConnector implements Connector {
         const secret = ctx.creds.webhookSecret ?? randomBytes(24).toString('base64url');
         const r = await this.call<{ qrcode?: { base64?: string } }>('/instance/create', {
           method: 'POST',
-          json: { instanceName: instance, qrcode: true, integration: 'WHATSAPP-BAILEYS', webhook: this.webhookConfig(ctx, secret) },
+          json: { instanceName: instance, qrcode: true, integration: 'WHATSAPP-BAILEYS', syncFullHistory: true, webhook: this.webhookConfig(ctx, secret) },
         });
         return { status: 'connecting', creds: { ...ctx.creds, webhookSecret: secret }, qr: r.data?.qrcode?.base64 };
       }
@@ -168,12 +169,9 @@ export class EvolutionConnector implements Connector {
     }
   }
 
-  private parseMessage(d: any): WebhookEvent {
+  /** Text, attachments and time of one Evolution message record (shared by live webhooks and history reads). */
+  private content(d: any) {
     const key = d.key ?? {};
-    const jid: string = String(key.remoteJid ?? '');
-    if (key.fromMe) return { kind: 'ignored', reason: 'message sent from our own side' };
-    if (!jid || jid.endsWith('@g.us') || jid.startsWith('status@') || jid.endsWith('@broadcast')) return { kind: 'ignored', reason: 'group or broadcast (not supported)' };
-    if (!key.id) return { kind: 'ignored', reason: 'no message id' };
     const m = d.message ?? {};
     const atts: AttachmentMeta[] = [];
     const media = (field: string, kind: AttachmentMeta['kind']) => {
@@ -186,17 +184,48 @@ export class EvolutionConnector implements Connector {
     media('documentMessage', 'document');
     media('stickerMessage', 'sticker');
     const text = String(m.conversation ?? m.extendedTextMessage?.text ?? m.imageMessage?.caption ?? m.videoMessage?.caption ?? m.documentMessage?.caption ?? '').trim();
+    const ts = Number(d.messageTimestamp?.low ?? d.messageTimestamp);
+    return { text, atts, at: ts ? new Date(ts * 1000) : new Date() };
+  }
+
+  private parseMessage(d: any): WebhookEvent {
+    const key = d.key ?? {};
+    const jid: string = String(key.remoteJid ?? '');
+    if (!jid || jid.endsWith('@g.us') || jid.startsWith('status@') || jid.endsWith('@broadcast')) return { kind: 'ignored', reason: 'group or broadcast (not supported)' };
+    if (!key.id) return { kind: 'ignored', reason: 'no message id' };
+    const { text, atts, at } = this.content(d);
     const digits = jid.endsWith('@s.whatsapp.net') ? jid.split('@')[0]!.replace(/\D/g, '') : '';
-    const message: InboundMessage = {
+    const base = {
       externalId: String(key.id),
       contactExternalId: jid,
-      contactName: d.pushName || undefined,
+      contactName: key.fromMe ? undefined : d.pushName || undefined, // for our own messages pushName is OUR name, not the customer's
       contactPhone: digits ? `+${digits}` : undefined,
       text: text || (atts.length ? '' : '[unsupported message type]'),
-      attachments: atts.length || text ? atts : [{ kind: 'other' }],
-      at: d.messageTimestamp ? new Date(Number(d.messageTimestamp) * 1000) : new Date(),
+      attachments: atts.length || text ? atts : [{ kind: 'other' as const }],
+      at,
     };
-    return { kind: 'message', message };
+    // Sent by the business itself (phone / WhatsApp Web / API): recorded so the AI employee knows what the customer was already told.
+    return key.fromMe ? { kind: 'owner_message', message: base } : { kind: 'message', message: base };
+  }
+
+  async history(ctx: ConnectorContext, contactExternalId: string, limit: number): Promise<HistoryMessage[]> {
+    const instance = ctx.creds.instance;
+    if (!instance) return [];
+    const r = await this.call<any>(`/chat/findMessages/${encodeURIComponent(instance)}`, {
+      method: 'POST',
+      json: { where: { key: { remoteJid: contactExternalId } }, page: 1, offset: Math.max(limit * 2, 50), limit: Math.max(limit * 2, 50) },
+    });
+    const d = r.data;
+    const records: any[] = Array.isArray(d) ? d : Array.isArray(d?.messages?.records) ? d.messages.records : Array.isArray(d?.messages) ? d.messages : Array.isArray(d?.records) ? d.records : [];
+    return records
+      .filter((x) => x?.key?.id && String(x.key.remoteJid ?? contactExternalId) === contactExternalId)
+      .map((x): HistoryMessage => {
+        const { text, atts, at } = this.content(x);
+        return { externalId: String(x.key.id), fromMe: !!x.key.fromMe, text, attachments: atts, at };
+      })
+      .filter((x) => x.text || x.attachments.length)
+      .sort((a, b) => a.at.getTime() - b.at.getTime())
+      .slice(-limit);
   }
 
   async send(ctx: ConnectorContext, out: OutboundMessage): Promise<SendResult> {

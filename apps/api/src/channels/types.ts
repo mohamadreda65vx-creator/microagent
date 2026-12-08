@@ -48,8 +48,29 @@ export interface InboundMessage {
   at: Date;
 }
 
+/** A message the BUSINESS sent itself (from the phone / WhatsApp Web / Page inbox), not through this platform. */
+export interface OwnMessage {
+  externalId: string;
+  contactExternalId: string;
+  contactName?: string;
+  contactPhone?: string;
+  text: string;
+  attachments: AttachmentMeta[];
+  at: Date;
+}
+
+/** One message of an existing conversation, read from the provider (oldest first when returned as a list). */
+export interface HistoryMessage {
+  externalId: string;
+  fromMe: boolean;
+  text: string;
+  attachments: AttachmentMeta[];
+  at: Date;
+}
+
 export type WebhookEvent =
   | { kind: 'message'; message: InboundMessage }
+  | { kind: 'owner_message'; message: OwnMessage }
   | { kind: 'comment'; comment: InboundComment }
   | { kind: 'status'; externalId: string; status: 'sent' | 'delivered' | 'read' | 'failed' }
   /** Everything the contact has been sent before this moment is now read (Messenger/Instagram watermark). */
@@ -150,6 +171,8 @@ export interface Connector {
   /** Verify authenticity (signature/secret) and normalize. Throws ChannelError('invalid_signature') when not authentic. */
   parseWebhook(ctx: ConnectorContext, req: WebhookRequest): Promise<WebhookEvent[]>;
   send(ctx: ConnectorContext, out: OutboundMessage): Promise<SendResult>;
+  /** Earlier messages of this conversation (both directions), so the AI employee sees what was said BEFORE it was connected. Best effort. */
+  history?(ctx: ConnectorContext, contactExternalId: string, limit: number): Promise<HistoryMessage[]>;
   /** Best-effort display name for a new contact (Messenger/Instagram only expose an opaque id in webhooks). */
   profile?(ctx: ConnectorContext, contactExternalId: string): Promise<{ name?: string }>;
   /** Recent public posts of the connected account (used to teach the AI employee about the business). */

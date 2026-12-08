@@ -188,3 +188,11 @@ Honest limits: Facebook Pages and Instagram only (TikTok, YouTube, X are not con
 - `MicroBus3D.tsx` (three.js, lazy chunk ~140 kB gzip, loaded only on landing/login): low-poly street with lighting + shadows, full-bleed. Landing: scroll drives the ride; login: night scene loops.
 - `MicroBus` picks 3D when WebGL exists, otherwise falls back to the SVG scene (also used for reduced motion).
 - Limits: checked only in headless Chromium (software GL); real-device performance not measured. Stations are fixed roles.
+
+
+## Conversation memory (owner messages + earlier history)
+- WhatsApp (Evolution): messages the owner sends from the phone / WhatsApp Web arrive as `fromMe` events and are stored as human messages (`meta.source = 'phone'`). They do not take the chat over. Only for people who already have a conversation here (personal chats never appear in the inbox).
+- First message from a customer: `backfillHistory` reads up to 40 earlier messages of that chat from Evolution (`/chat/findMessages`), both directions, and stores them (older than the triggering message only; customer ones as `skipped`, never answered). This happens before the AI answers.
+- Echo of what this platform sent is de-duplicated (provider id, or same text with no id yet). If the owner answers by hand while an AI reply is still waiting (reply delay), the pending AI answer is skipped.
+- AI context: last 40 messages (was 20), media shown as `[image sent]`; the system prompt tells the model that earlier "assistant" messages may be the owner's and must not be contradicted.
+- Limits: depends on what Evolution has stored for that chat (`syncFullHistory: true` is requested for NEW instances only; existing connections must be re-paired to get older history). Conversations that already exist are not back-filled. Messenger/Instagram/Telegram: not covered (Meta echoes are still ignored). Tested with a fake Evolution only; never against a real WhatsApp session.

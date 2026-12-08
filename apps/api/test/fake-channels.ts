@@ -87,6 +87,8 @@ export class FakeEvolution extends FakeServer {
   key = 'evo-global-key';
   instances = new Map<string, { state: 'open' | 'connecting' | 'close' }>();
   sent = 0;
+  /** remoteJid -> chat records returned by /chat/findMessages */
+  history = new Map<string, any[]>();
   route(c: Call) {
     if (c.headers.apikey !== this.key) return { status: 401, body: { status: 401, error: 'Unauthorized', response: { message: 'Unauthorized' } } };
     let m: RegExpMatchArray | null;
@@ -111,6 +113,10 @@ export class FakeEvolution extends FakeServer {
       const i = this.instances.get(m[2]!);
       if (!i || i.state !== 'open') return { status: 400, body: { status: 400, response: { message: ['Instance not connected'] } } };
       return { status: 201, body: { key: { remoteJid: `${c.body.number}@s.whatsapp.net`, fromMe: true, id: `EVO-OUT-${++this.sent}` }, status: 'PENDING' } };
+    }
+    if ((m = c.path.match(/^\/chat\/findMessages\/(.+)$/))) {
+      const records = this.history.get(c.body?.where?.key?.remoteJid) ?? [];
+      return { status: 200, body: { messages: { total: records.length, pages: 1, currentPage: 1, records } } };
     }
     if (c.path.startsWith('/chat/getBase64FromMediaMessage')) return { status: 200, body: { base64: Buffer.from('WAMEDIA').toString('base64'), mimetype: 'image/jpeg', fileName: 'wa.jpg' } };
     return { status: 404, body: { message: 'unknown' } };
