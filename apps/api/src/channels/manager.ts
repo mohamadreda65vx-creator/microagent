@@ -441,7 +441,10 @@ export class ChannelManager {
           case 'status':
             await this.tx(tenantId, (c) =>
               c.query(
-                `UPDATE messages SET status = $3 WHERE channel_id = $1 AND direction = 'out' AND external_id = $2
+                `UPDATE messages SET status = $3,
+                   error = CASE WHEN $3 = 'failed' THEN 'The platform accepted the message but WhatsApp reported it as not delivered (the customer may be offline, have blocked the number, or the session is unstable). Press Retry.' ELSE error END,
+                   error_code = CASE WHEN $3 = 'failed' THEN 'delivery_ack_failed' ELSE error_code END
+                 WHERE channel_id = $1 AND direction = 'out' AND external_id = $2
                    AND CASE $3 WHEN 'sent' THEN status IN ('sending', 'queued') WHEN 'delivered' THEN status IN ('sending', 'queued', 'sent')
                                 WHEN 'read' THEN status IN ('sending', 'queued', 'sent', 'delivered') WHEN 'failed' THEN status IN ('sending', 'sent') ELSE false END`,
                 [ch.id, ev.externalId, ev.status],
