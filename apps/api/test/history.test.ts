@@ -17,7 +17,7 @@ const now = () => Math.floor(Date.now() / 1000);
 const rec = (jid: string, id: string, fromMe: boolean, text: string, ago: number) => ({ key: { remoteJid: jid, fromMe, id }, pushName: fromMe ? 'Owner' : 'Mona', message: { conversation: text }, messageTimestamp: now() - ago });
 const live = (jid: string, id: string, fromMe: boolean, text: string) => ({ event: 'messages.upsert', instance, data: rec(jid, id, fromMe, text, 0) });
 const rows = async () => (await env.owner.query('SELECT direction, sender_type, external_id, body, ai_state, meta FROM messages WHERE channel_id = $1 ORDER BY created_at, id', [chId])).rows;
-const sentToModel = (i = -1) => {
+const sentToModel = (i = -1): string[] => {
   const call = (env.fake.chatCalls.at(i) as any).body ?? env.fake.chatCalls.at(i)!;
   return call.messages.filter((m: any) => m.role !== 'system').map((m: any) => `${m.role}: ${m.content}`);
 };
