@@ -9,7 +9,7 @@ export const TASK_INFO: Record<TaskKey, { label: string; description: string }> 
   customer_support: { label: 'Customer Support', description: 'Answers customer questions and helps solve problems using the business knowledge.' },
   lead_collection: { label: 'Lead Collection', description: 'Collects the name, phone or email of interested customers.' },
   sales_assistant: { label: 'Sales Assistant', description: 'Helps customers choose products or services and explains offers.' },
-  follow_up: { label: 'Follow-up', description: 'Schedules follow-up messages for customers who did not finish.' },
+  follow_up: { label: 'Follow-up', description: 'Follows up with customers who went quiet: the platform sends the message later, once, and stops when they answer.' },
   booking: { label: 'Booking', description: 'Takes booking and appointment requests.' },
   order_assistance: { label: 'Order Assistance', description: 'Helps customers place and understand their orders.' },
   faq: { label: 'FAQ', description: 'Answers frequently asked questions from the confirmed knowledge.' },

@@ -1,9 +1,10 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import clsx from 'clsx';
-import { AlertTriangle, ArrowLeft, Bot, Check, CheckCheck, Clock, CornerUpRight, Hand, Inbox as InboxIcon, Paperclip, RefreshCw, Search, Send, UserRound, X } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, Bot, Check, CheckCheck, Clock, CornerUpRight, BellRing, Hand, Inbox as InboxIcon, Paperclip, RefreshCw, Search, Send, UserRound, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Navigate, useParams, useSearchParams } from 'react-router-dom';
 import { Badge, Button, Card, EmptyState, ErrorState, FormError, Modal, Skeleton, TextAreaField, TextField } from '../../components/ui/primitives';
+import { FollowupForm } from '../../components/followups/FollowupForm';
 import { useToast } from '../../components/ui/Toast';
 import { api } from '../../lib/api';
 import { useAuth } from '../../lib/auth';
@@ -187,6 +188,7 @@ function Thread({ id, type, meId, onBack, onChanged }: { id: string; type: Chann
   const patch = useMutation({ mutationFn: (b: object) => api(`/conversations/${id}`, { method: 'PATCH', body: b }), onSuccess: refetchAll, onError: (e) => toast.error(e.message) });
   const takeover = useMutation({ mutationFn: () => api(`/conversations/${id}/takeover`, { method: 'POST', body: {} }), onSuccess: () => { toast.success('You have this conversation. The AI employee stopped answering it.'); refetchAll(); }, onError: (e) => toast.error(e.message) });
   const release = useMutation({ mutationFn: () => api(`/conversations/${id}/release`, { method: 'POST', body: {} }), onSuccess: () => { toast.success('Handed back to the AI employee'); refetchAll(); }, onError: (e) => toast.error(e.message) });
+  const [follow, setFollow] = useState(false);
   const retry = useMutation({ mutationFn: (mid: string) => api(`/messages/${mid}/retry`, { method: 'POST', body: {} }), onSuccess: refetchAll, onError: (e) => toast.error(e.message) });
 
   if (conv.isError) return <div className="grid h-full place-items-center"><ErrorState error={conv.error} onRetry={() => conv.refetch()} /></div>;
@@ -215,10 +217,12 @@ function Thread({ id, type, meId, onBack, onChanged }: { id: string; type: Chann
                 <option value="">Unassigned</option>
                 {members.data?.items.filter((m) => m.status === 'active').map((m) => <option key={m.id} value={m.id}>{m.id === meId ? 'Me' : m.fullName}</option>)}
               </select>
+              {can('conversations:reply') ? <Button size="sm" variant="secondary" icon={BellRing} onClick={() => setFollow(true)}>Follow up</Button> : null}
               {c.handler === 'ai' ? <Button size="sm" icon={Hand} loading={takeover.isPending} onClick={() => takeover.mutate()}>Take over</Button> : <Button size="sm" variant="secondary" icon={Bot} loading={release.isPending} onClick={() => release.mutate()} disabled={c.aiState === 'no_employee'}>Hand back to AI</Button>}
             </div>
           ) : <Badge tone={st.tone}>{c.handler === 'ai' ? 'AI' : 'Person'}</Badge>}
         </header>
+        {follow ? <FollowupForm conversationId={c.id} customerName={name} onClose={() => setFollow(false)} /> : null}
 
         <div className={clsx('flex items-center gap-2 border-b px-4 py-1.5 text-xs', st.tone === 'green' ? 'border-emerald-100 bg-emerald-50 text-emerald-800' : st.tone === 'amber' ? 'border-amber-100 bg-amber-50 text-amber-900' : 'border-mist-200 bg-mist-100 text-mist-600')}>
           {c.handler === 'ai' ? <Bot className="size-3.5" /> : <UserRound className="size-3.5" />}{st.text}

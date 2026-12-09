@@ -320,3 +320,26 @@ export interface CommentEvent {
   publicStatus: 'sent' | 'failed' | null; dmStatus: 'sent' | 'failed' | null; replyText: string | null; note: string | null; error: string | null; createdAt: string;
 }
 export interface PostItem { id: string; text: string; url: string | null; at: string | null }
+
+export interface Followup {
+  id: string;
+  source: 'ai' | 'person';
+  mode: 'at_time' | 'after_silence';
+  runAt: string | null;
+  delayMinutes: number | null;
+  maxSends: number;
+  intervalHours: number;
+  message: string | null;
+  note: string | null;
+  status: 'scheduled' | 'completed' | 'cancelled' | 'stopped';
+  stopReason: string | null;
+  sendsDone: number;
+  nextRunAt: string;
+  lastSentAt: string | null;
+  createdAt: string;
+  conversationId: string;
+  platform: ChannelType;
+  contactName: string | null;
+  contactPhone: string | null;
+  createdByName: string | null;
+}

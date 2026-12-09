@@ -7,6 +7,7 @@ import { withTenant } from '../db/tx.js';
 import type { Client } from '../db/pool.js';
 import { AppError, notFound } from '../shared/errors.js';
 import { isOptOut } from '../campaigns/audience.js';
+import { createFollowup, runDueFollowups, stopOnCustomerReply } from '../followups/engine.js';
 import { randomKey } from './crypto.js';
 import { ConnectorRegistry } from './registry.js';
 import { CommentHandler } from './comments.js';
@@ -517,6 +518,7 @@ export class ChannelManager {
       // Customer facts (only for a NEW message, so a replayed webhook cannot double-log anything).
       const prev = (await c.query(`SELECT consent_status, unreachable_at FROM contacts WHERE id = $1`, [contact.id])).rows[0];
       await c.query(`UPDATE contacts SET last_inbound_at = now(), unreachable_at = NULL, unreachable_reason = NULL WHERE id = $1`, [contact.id]);
+      await stopOnCustomerReply(c, cv.id);
       if (contact.created) await c.query(`INSERT INTO customer_events (tenant_id, channel_id, contact_id, kind) VALUES ($1, $2, $3, 'first_contact')`, [tenantId, ch.id, contact.id]);
       if (prev.unreachable_at) await c.query(`INSERT INTO customer_events (tenant_id, channel_id, contact_id, kind, detail) VALUES ($1, $2, $3, 'reachable_again', '{}')`, [tenantId, ch.id, contact.id]);
       if (optOut && prev.consent_status !== 'opted_out') {
@@ -726,6 +728,13 @@ export class ChannelManager {
       if (hc) this.app.workflows.fire(tenantId, 'conversation_handoff', { platform: hc.platform, conversationId, contactId: hc.contactId, channelId: hc.channelId, reason: result.handoff.reason, dedupe: `handoff:${conversationId}:${new Date(hc.at).getTime()}` });
     }
     await this.deliver(tenantId, messageId);
+    // The employee decided to follow up later (and the policy allowed it): schedule it for real. The customer's silence is what triggers it.
+    for (const d of result.decisions) {
+      if (d.type !== 'schedule_followup' || d.decision !== 'allowed') continue;
+      const p = d.params as { delay_hours?: number; note?: string };
+      const minutes = Math.round(Math.min(720, Math.max(1, Number(p.delay_hours) || 24)) * 60);
+      await this.tx(tenantId, (c) => createFollowup(c, tenantId, { conversationId, source: 'ai', mode: 'after_silence', delayMinutes: minutes, maxSends: 1, note: p.note ?? null })).catch((e) => this.app.log.warn({ err: e }, 'could not schedule the follow-up'));
+    }
   }
 
   /**
@@ -762,7 +771,7 @@ export class ChannelManager {
   // ───────────────────────── outbound ─────────────────────────
 
   /** Queue a message from staff (or the system) into a conversation and send it. */
-  async sendMessage(tenantId: string, opts: { conversationId: string; text: string; fileIds?: string[]; senderType: 'human' | 'system'; userId?: string | null; takeover?: boolean; meta?: Record<string, unknown> }) {
+  async sendMessage(tenantId: string, opts: { conversationId: string; text: string; fileIds?: string[]; senderType: 'human' | 'system' | 'ai'; userId?: string | null; takeover?: boolean; meta?: Record<string, unknown> }) {
     const queued = await this.tx(tenantId, async (c) => {
       const cv = (await c.query(`SELECT cv.id, cv.handler, cv.channel_id AS "channelId", ch.type, ch.provider, ch.status FROM conversations cv JOIN channels ch ON ch.id = cv.channel_id WHERE cv.id = $1`, [opts.conversationId])).rows[0];
       if (!cv) throw notFound('Conversation not found');
@@ -891,6 +900,7 @@ export class ChannelManager {
     for (const r of due.rows) { await this.deliver(r.tenant_id, r.message_id).catch(() => undefined); out.retried++; }
     const pend = await this.app.pools.app.query('SELECT * FROM worker_pending_ai(20, $1)', [30]);
     for (const r of pend.rows) { if (this.chains.has(r.conversation_id)) continue; /* already scheduled here (maybe waiting out its reply delay) */ this.enqueueAi(r.tenant_id, r.conversation_id); out.recovered++; }
+    await runDueFollowups(this.app).catch((e) => this.app.log.error({ err: e }, 'follow-up worker error'));
     const pendC = await this.app.pools.app.query('SELECT * FROM worker_pending_comments(20, $1)', [60]);
     for (const r of pendC.rows) { await this.enqueueRecovered(r.tenant_id, r.event_id); out.recovered++; }
     if (opts.health !== false) {

@@ -79,7 +79,7 @@ All AI tests use a local stand-in server (`FakeOpenRouter`, tests only). It prov
 2. **Social networks are not synced.** Facebook/Instagram etc. are import-only (paste/JSON). No API connection.
 3. ~~Channels not connected~~ → see Part 3 (connected against stand-ins only).
 4. **No inventory integration.** Any stock/availability claim is blocked by design until one exists.
-5. **Actions are recorded and decided, not executed.** Orders, bookings, refunds, follow-ups do not reach any external system.
+5. **Actions are recorded and decided, not executed.** Orders, bookings and refunds do not reach any external system.
 6. **Scanned PDFs / images are not supported** (no OCR). Text PDFs only.
 7. **Guards are text heuristics.** They may miss unusual phrasing (e.g. prices written in words) and may rarely over-block. They sit on top of the Policy Engine.
 8. **Analysis is synchronous** (≤12 AI calls per request); no job queue yet, large sources may be slow.
@@ -196,3 +196,13 @@ Honest limits: Facebook Pages and Instagram only (TikTok, YouTube, X are not con
 - Echo of what this platform sent is de-duplicated (provider id, or same text with no id yet). If the owner answers by hand while an AI reply is still waiting (reply delay), the pending AI answer is skipped.
 - AI context: last 40 messages (was 20), media shown as `[image sent]`; the system prompt tells the model that earlier "assistant" messages may be the owner's and must not be contradicted.
 - Limits: depends on what Evolution has stored for that chat (`syncFullHistory: true` is requested for NEW instances only; existing connections must be re-paired to get older history). Conversations that already exist are not back-filled. Messenger/Instagram/Telegram: not covered (Meta echoes are still ignored). Tested with a fake Evolution only; never against a real WhatsApp session.
+
+
+## Follow-ups (customers who went quiet)
+- Table `followups` (migration 0018, RLS) + `src/followups/engine.ts`; worker runs inside `ChannelManager.tick` (every 10 s).
+- Two timings: **at a fixed time**, or **after the customer's last message + X** (the clock restarts if they write again; never sent while the customer is waiting for us).
+- **Once or several** (max 5, every N hours). A repeat is only sent while the customer stayed silent; as soon as they write after a follow-up, the rest are stopped. Stops too on opt-out, unreachable, no live AI employee, >24 h late.
+- Text: written by a person, or by the AI employee from the whole conversation (+ optional goal). Sent as `ai`/`human` message so the AI sees it later.
+- The AI action `schedule_followup` (when allowed by policy) now creates a real follow-up (once, replaces its older one). Actions that need approval are still not executed after approval.
+- UI: `Follow-ups` page (waiting / finished, cancel) and a `Follow up` button in the Inbox header. API: GET/POST `/followups`, POST `/followups/:id/cancel`.
+- Limits: Messenger/Instagram only allow messages within 24 h of the customer's last message: a later follow-up there is refused by the platform and shows as failed. No quiet hours yet.

@@ -17,6 +17,7 @@ import Comments from './pages/app/Comments';
 import Teach from './pages/app/Teach';
 import Overview from './pages/app/Overview';
 import Planned from './pages/app/Planned';
+import Followups from './pages/app/Followups';
 import Settings from './pages/app/Settings';
 import Team from './pages/app/Team';
 import Workflows from './pages/app/Workflows';
@@ -59,6 +60,7 @@ export default function App() {
           <Route path="comments" element={<RequirePermission permission="channels:read"><Comments /></RequirePermission>} />
           <Route path="channels" element={<RequirePermission permission="channels:read"><Channels /></RequirePermission>} />
           <Route path="inbox/:platform" element={<RequirePermission permission="conversations:read"><Inbox /></RequirePermission>} />
+          <Route path="followups" element={<RequirePermission permission="conversations:read"><Followups /></RequirePermission>} />
           <Route path="customers" element={<RequirePermission permission="customers:read"><Customers /></RequirePermission>} />
           <Route path="campaigns/*" element={<RequirePermission permission="campaigns:read"><Campaigns /></RequirePermission>} />
           <Route path="conversations" element={<Navigate to="/app/inbox/whatsapp" replace />} />
