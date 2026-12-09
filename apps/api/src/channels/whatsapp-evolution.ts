@@ -28,6 +28,8 @@ const SECRET_HEADER = 'x-microagent-secret';
  * To move to the official WhatsApp Cloud API later, add another Connector with provider 'whatsapp_cloud'
  * (see whatsapp-cloud.ts): nothing else in the system changes.
  */
+const sameChat = (a: string, b: string): boolean => a === b || (a.endsWith('@s.whatsapp.net') && b.endsWith('@s.whatsapp.net') && a.split('@')[0] === b.split('@')[0]);
+
 export class EvolutionConnector implements Connector {
   readonly type = 'whatsapp' as const;
   readonly provider = 'evolution' as const;
@@ -218,7 +220,7 @@ export class EvolutionConnector implements Connector {
     const d = r.data;
     const records: any[] = Array.isArray(d) ? d : Array.isArray(d?.messages?.records) ? d.messages.records : Array.isArray(d?.messages) ? d.messages : Array.isArray(d?.records) ? d.records : [];
     return records
-      .filter((x) => x?.key?.id && String(x.key.remoteJid ?? contactExternalId) === contactExternalId)
+      .filter((x) => x?.key?.id && [x.key.remoteJid, x.key.remoteJidAlt, x.key.senderPn].some((j) => j && sameChat(String(j), contactExternalId)))
       .map((x): HistoryMessage => {
         const { text, atts, at } = this.content(x);
         return { externalId: String(x.key.id), fromMe: !!x.key.fromMe, text, attachments: atts, at };

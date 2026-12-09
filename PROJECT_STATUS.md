@@ -206,3 +206,8 @@ Honest limits: Facebook Pages and Instagram only (TikTok, YouTube, X are not con
 - The AI action `schedule_followup` (when allowed by policy) now creates a real follow-up (once, replaces its older one). Actions that need approval are still not executed after approval.
 - UI: `Follow-ups` page (waiting / finished, cancel) and a `Follow up` button in the Inbox header. API: GET/POST `/followups`, POST `/followups/:id/cancel`.
 - Limits: Messenger/Instagram only allow messages within 24 h of the customer's last message: a later follow-up there is refused by the platform and shows as failed. No quiet hours yet.
+
+### Owner messages to people who have not written yet (fix)
+- Problem seen live: the owner pitched a number from his phone, the person answered later, and the AI greeted him as a stranger. We relied only on the provider's stored history.
+- Now `owner_outbox` (migration 0019, RLS) keeps the TEXT of phone messages sent to people with no conversation, for up to 14 days; when that person writes, they are imported into the new conversation first, then deleted. The provider's history is still read after it (history lookup now also matches `remoteJidAlt`/`senderPn`) and logged (`chat history read`).
+- Limit: only text; only what the connected session received while it was linked.

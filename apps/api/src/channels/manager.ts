@@ -559,7 +559,11 @@ export class ChannelManager {
       const cv = (
         await c.query(`SELECT cv.id FROM conversations cv JOIN contacts ct ON ct.id = cv.contact_id WHERE cv.channel_id = $1 AND ct.external_id = $2`, [ch.id, m.contactExternalId])
       ).rows[0];
-      if (!cv) return 'ignored' as const;
+      if (!cv) {
+        // Not a customer yet. Keep the text briefly: if this person answers, the AI employee must know what was already said to them.
+        if (m.text) await c.query(`INSERT INTO owner_outbox (tenant_id, channel_id, contact_external_id, external_id, body, sent_at) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (channel_id, external_id) DO NOTHING`, [tenantId, ch.id, m.contactExternalId, m.externalId, m.text.slice(0, 8000), new Date(Math.min(m.at.getTime(), Date.now()))]);
+        return 'ignored' as const;
+      }
       const seen = await c.query(`SELECT 1 FROM messages WHERE channel_id = $1 AND direction = 'out' AND external_id = $2`, [ch.id, m.externalId]);
       if (seen.rowCount) return 'duplicate' as const;
       // The provider also echoes what THIS platform sent: the echo can arrive before our own row got its provider id.
@@ -594,16 +598,38 @@ export class ChannelManager {
    * Best effort: a provider that cannot return history, or is slow, simply means the AI starts from the first message.
    */
   private async backfillHistory(tenantId: string, ch: ChannelRecord, conversationId: string, contactExternalId: string, before: Date): Promise<number> {
+    let total = 0;
+    // 1) What the owner typed on his phone BEFORE this person ever wrote here (kept by us, so it does not depend on the provider's memory).
+    try {
+      total += await this.tx(tenantId, async (c) => {
+        const rows = (await c.query(`SELECT id, external_id, body, sent_at FROM owner_outbox WHERE channel_id = $1 AND contact_external_id = $2 ORDER BY sent_at LIMIT 40`, [ch.id, contactExternalId])).rows;
+        let n = 0;
+        for (const r of rows) {
+          const res = await c.query(
+            `INSERT INTO messages (tenant_id, channel_id, conversation_id, direction, sender_type, external_id, body, attachments, status, meta, created_at, sent_at)
+             VALUES ($1, $2, $3, 'out', 'human', $4, $5, '[]', 'sent', $6, $7, $7) ON CONFLICT (channel_id, direction, external_id) WHERE external_id IS NOT NULL DO NOTHING`,
+            [tenantId, ch.id, conversationId, r.external_id, r.body, JSON.stringify({ source: 'phone', history: true, providerAt: new Date(r.sent_at).toISOString() }), r.sent_at],
+          );
+          n += res.rowCount ?? 0;
+        }
+        await c.query(`DELETE FROM owner_outbox WHERE channel_id = $1 AND contact_external_id = $2`, [ch.id, contactExternalId]);
+        return n;
+      });
+    } catch (e) {
+      this.app.log.warn({ err: e, channel: ch.id }, 'could not read the owner messages kept for this chat');
+    }
+    // 2) Whatever the provider still remembers (the customer's earlier messages, owner messages we were not connected for).
     try {
       const connector = this.connectorOf(ch);
-      if (!connector.history) return 0;
+      if (!connector.history) return total;
       let timer: NodeJS.Timeout | undefined;
       const items = await Promise.race([
         connector.history(this.context(ch), contactExternalId, 40),
         new Promise<never>((_, rej) => { timer = setTimeout(() => rej(new Error('history timeout')), 8000); }),
       ]).finally(() => clearTimeout(timer));
       const old = items.filter((h) => h.at.getTime() < before.getTime());
-      if (!old.length) return 0;
+      this.app.log.info({ channel: ch.id, provider: items.length, importable: old.length, fromOutbox: total }, 'chat history read');
+      if (!old.length) return total;
       return await this.tx(tenantId, async (c) => {
         let n = 0;
         for (const h of old) {
@@ -618,11 +644,11 @@ export class ChannelManager {
           );
           n += r.rowCount ?? 0;
         }
-        return n;
+        return total + n;
       });
     } catch (e) {
       this.app.log.warn({ err: e, channel: ch.id }, 'could not read earlier messages of this chat');
-      return 0;
+      return total;
     }
   }
 
@@ -894,12 +920,14 @@ export class ChannelManager {
   // ───────────────────────── background work ─────────────────────────
 
   /** One pass of: due retries, unanswered messages, health checks. Called by timers in production and directly by tests. */
+  private lastPurge = 0;
   async tick(opts: { health?: boolean } = {}): Promise<{ retried: number; recovered: number; checked: number }> {
     const out = { retried: 0, recovered: 0, checked: 0 };
     const due = await this.app.pools.app.query('SELECT * FROM worker_due_retries(50)');
     for (const r of due.rows) { await this.deliver(r.tenant_id, r.message_id).catch(() => undefined); out.retried++; }
     const pend = await this.app.pools.app.query('SELECT * FROM worker_pending_ai(20, $1)', [30]);
     for (const r of pend.rows) { if (this.chains.has(r.conversation_id)) continue; /* already scheduled here (maybe waiting out its reply delay) */ this.enqueueAi(r.tenant_id, r.conversation_id); out.recovered++; }
+    if (Date.now() - this.lastPurge > 3600_000) { this.lastPurge = Date.now(); await this.app.pools.app.query('SELECT worker_purge_owner_outbox()').catch(() => undefined); }
     await runDueFollowups(this.app).catch((e) => this.app.log.error({ err: e }, 'follow-up worker error'));
     const pendC = await this.app.pools.app.query('SELECT * FROM worker_pending_comments(20, $1)', [60]);
     for (const r of pendC.rows) { await this.enqueueRecovered(r.tenant_id, r.event_id); out.recovered++; }

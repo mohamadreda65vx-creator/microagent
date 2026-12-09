@@ -85,6 +85,20 @@ describe('Conversation memory: owner messages and earlier history', () => {
     assert.ok(sentToModel().some((m) => m.includes('free coffee')));
   });
 
+  it('the owner texted a NEW person from his phone first; that person answers later; the provider remembers nothing: the AI still knows what the owner said', async () => {
+    const jid = '971509443809@s.whatsapp.net';
+    await hook(live(jid, 'OUT-PITCH', true, 'Good evening, shall we build a smart website for your car rental bookings?'));
+    await settle();
+    assert.equal((await env.owner.query('SELECT count(*)::int AS n FROM owner_outbox WHERE channel_id = $1 AND contact_external_id = $2', [chId, jid])).rows[0].n, 1);
+    env.evo.history.delete(jid);
+    await hook(live(jid, 'IN-HI', false, 'Hi'));
+    await settle();
+    const seen = sentToModel();
+    assert.ok(seen.some((m) => m.startsWith('assistant: Good evening, shall we build a smart website')), seen.join(' | '));
+    assert.equal(seen.at(-1), 'user: Hi');
+    assert.equal((await env.owner.query('SELECT count(*)::int AS n FROM owner_outbox WHERE channel_id = $1 AND contact_external_id = $2', [chId, jid])).rows[0].n, 0, 'imported once, then forgotten');
+  });
+
   it('what THIS platform sent comes back as an echo and is not stored twice', async () => {
     const jid = '201001234567@s.whatsapp.net';
     const before = (await rows()).length;
