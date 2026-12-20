@@ -12,6 +12,8 @@ export interface LlmRequest {
   maxTokens?: number;
   /** Ask the provider for a JSON object response. */
   json?: boolean;
+  /** Audio to attach to the last user message (base64 data + format such as 'ogg', 'mp3'). */
+  audio?: { data: string; format: string };
 }
 
 export interface LlmResult {

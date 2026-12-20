@@ -118,7 +118,10 @@ export class FakeEvolution extends FakeServer {
       const records = this.history.get(c.body?.where?.key?.remoteJid) ?? [];
       return { status: 200, body: { messages: { total: records.length, pages: 1, currentPage: 1, records } } };
     }
-    if (c.path.startsWith('/chat/getBase64FromMediaMessage')) return { status: 200, body: { base64: Buffer.from('WAMEDIA').toString('base64'), mimetype: 'image/jpeg', fileName: 'wa.jpg' } };
+    if (c.path.startsWith('/chat/getBase64FromMediaMessage')) {
+      if (c.body?.message?.key?.id?.startsWith('VN-')) return { status: 200, body: { base64: Buffer.from('OGGAUDIO').toString('base64'), mimetype: 'audio/ogg; codecs=opus', fileName: 'voice.ogg' } };
+      return { status: 200, body: { base64: Buffer.from('WAMEDIA').toString('base64'), mimetype: 'image/jpeg', fileName: 'wa.jpg' } };
+    }
     return { status: 404, body: { message: 'unknown' } };
   }
   setState(instance: string, state: 'open' | 'connecting' | 'close') { const i = this.instances.get(instance); if (i) i.state = state; }

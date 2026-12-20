@@ -4,7 +4,7 @@ import type { Pools } from '../db/pool.js';
 import { OpenRouterProvider } from './openrouter.js';
 import { AiError, type LlmProvider, type LlmRequest, type LlmResult, type ModelInfo } from './types.js';
 
-export type AiPurpose = 'agent_reply' | 'simulation' | 'extraction' | 'classification' | 'campaign_builder' | 'workflow';
+export type AiPurpose = 'agent_reply' | 'simulation' | 'extraction' | 'classification' | 'campaign_builder' | 'workflow' | 'transcription';
 
 export interface AiCallContext {
   tenantId: string;
@@ -107,7 +107,7 @@ export class AiService {
 
   async complete(ctx: AiCallContext, req: LlmRequest): Promise<LlmResult> {
     if (!this.provider) throw new AiError('ai_not_configured');
-    this.assertModelAllowed(req.model);
+    if (ctx.purpose !== 'transcription') this.assertModelAllowed(req.model);
 
     // Budget: checked BEFORE spending. (Soft limit: a burst of parallel calls can overshoot slightly.)
     const { used, limit } = await withTenant(this.pools.app, ctx.tenantId, async (c) => ({

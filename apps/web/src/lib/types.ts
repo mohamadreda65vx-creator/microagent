@@ -253,7 +253,7 @@ export interface ChatMessage {
   error: string | null;
   errorCode: string | null;
   attempts: number;
-  meta: { campaign?: { id: string; name: string }; forward?: { fromPlatform: string }; ai?: { blocked?: string[]; error?: string | null } };
+  meta: { campaign?: { id: string; name: string }; forward?: { fromPlatform: string }; voice?: { status: 'done' | 'unavailable' | 'too_long' | 'unclear' | 'failed'; text?: string }; ai?: { blocked?: string[]; error?: string | null } };
   createdAt: string;
   forwardCount: number;
 }
@@ -343,3 +343,5 @@ export interface Followup {
   contactPhone: string | null;
   createdByName: string | null;
 }
+
+export interface EmployeeTemplate { id: string; emoji: string; nameAr: string; nameEn: string; jobTitle: string; description: string; personality: string; tasks: string[]; dialect: string; permissions: Record<string, unknown>; checklist: string[]; samples: string[] }

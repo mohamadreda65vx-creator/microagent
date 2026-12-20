@@ -6,6 +6,7 @@ import { ACTIONS, ACTION_TYPES, CHANNELS, DIALECTS, LANGUAGES, TASKS, TASK_INFO,
 import { EMPLOYEE_COLUMNS, audit, behaviourSnapshot, configFingerprint, loadEmployee, type EmployeeProfile } from '../../agent/employee.js';
 import { AppError, forbidden, notFound } from '../../shared/errors.js';
 import { can } from '../../shared/permissions.js';
+import { EMPLOYEE_TEMPLATES } from '../../agent/templates.js';
 import { suggestProfile } from '../../discovery/profile.js';
 
 const idParam = z.object({ id: z.uuid() });
@@ -84,6 +85,7 @@ export async function aiEmployeeRoutes(app: FastifyInstance): Promise<void> {
     dialects: DIALECTS, languages: LANGUAGES, channels: CHANNELS,
     defaultModel: app.ai.defaultModel,
   }));
+  app.get('/ai/templates', { preHandler: read }, async () => ({ items: EMPLOYEE_TEMPLATES }));
   app.get('/ai/models', { preHandler: read }, async () => ({ ...(await app.ai.listModels()), configured: app.ai.configured }));
   app.get('/ai/usage', { preHandler: [app.authenticate, app.requirePermission('audit:read')] }, async (req) => app.ai.usageSummary(req.auth!.tenantId!));
 

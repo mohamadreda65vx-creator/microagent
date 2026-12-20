@@ -266,6 +266,11 @@ function Bubble({ m, showDate, canForward, onForward, onRetry }: { m: ChatMessag
           {who ? <p className={clsx('mb-0.5 flex items-center gap-1 text-[11px] font-semibold', m.senderType === 'ai' ? 'text-burgundy-700' : 'text-burgundy-100')}>{m.senderType === 'ai' ? <Bot className="size-3" /> : null}{who}</p> : null}
           {m.meta.forward ? <p className="mb-1 flex items-center gap-1 text-[11px] opacity-80"><CornerUpRight className="size-3" />Forwarded from {platformOf(m.meta.forward.fromPlatform)?.label ?? m.meta.forward.fromPlatform}</p> : null}
           {m.body ? <p className="break-words whitespace-pre-wrap">{m.body}</p> : null}
+          {m.meta.voice ? (
+            <p className="mt-1 break-words whitespace-pre-wrap rounded-lg bg-black/5 px-2.5 py-1.5 text-xs">
+              🎤 {m.meta.voice.status === 'done' ? <>Voice note, transcribed: {m.meta.voice.text}</> : m.meta.voice.status === 'unclear' ? 'Voice note: could not understand it' : m.meta.voice.status === 'too_long' ? 'Voice note: too long to transcribe' : m.meta.voice.status === 'unavailable' ? 'Voice note: transcription is not available' : 'Voice note: transcription failed'}
+            </p>
+          ) : null}
           {m.attachments.map((a, i) => (
             <a key={i} href={`/api/v1/messages/${m.id}/attachments/${i}`} className={clsx('mt-1.5 flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs ring-1 ring-inset', out && m.senderType !== 'ai' ? 'bg-white/10 ring-white/30' : 'bg-mist-50 ring-mist-200')} download>
               <Paperclip className="size-3.5 shrink-0" /><span className="truncate">{a.name ?? a.kind}</span>{a.size ? <span className="opacity-60">{Math.max(1, Math.round(a.size / 1024))} KB</span> : null}

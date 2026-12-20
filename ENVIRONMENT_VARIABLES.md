@@ -18,6 +18,8 @@ Read from the process environment or a `.env` file (nearest `.env` walking up fr
 | `OPENROUTER_API_KEY` | for AI | – | Server-side only. Without it AI features report "AI not configured". |
 | `OPENROUTER_BASE_URL` | no | https://openrouter.ai/api/v1 | |
 | `OPENROUTER_DEFAULT_MODEL` | no | openai/gpt-4o-mini | |
+| `AI_TRANSCRIBE_MODEL` | no | google/gemini-2.5-flash-lite | Audio-capable model used to turn voice notes into text |
+| `AI_VOICE_MAX_BYTES` | no | 4000000 | Larger voice notes are not transcribed |
 | `OPENROUTER_MODELS` | no | – | Comma-separated allow-list for the model picker. |
 | `AI_MONTHLY_TOKEN_LIMIT` | no | 2,000,000 | Per-company default budget; a platform admin can override per company; 0 disables AI. |
 | `AI_TIMEOUT_MS` / `AI_MAX_RETRIES` / `AI_RETRY_BASE_MS` | no | 45000 / 3 / 400 | |

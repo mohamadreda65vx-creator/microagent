@@ -46,6 +46,8 @@ const schema = z.object({
   OPENROUTER_API_KEY: z.preprocess(emptyToUndefined, z.string().optional()),
   OPENROUTER_BASE_URL: z.string().url().default('https://openrouter.ai/api/v1'),
   OPENROUTER_DEFAULT_MODEL: z.string().default('openai/gpt-4o-mini'),
+  AI_TRANSCRIBE_MODEL: z.string().default('google/gemini-2.5-flash-lite'),
+  AI_VOICE_MAX_BYTES: z.coerce.number().int().positive().default(4_000_000),
   OPENROUTER_MODELS: z.preprocess(emptyToUndefined, z.string().optional()),
   AI_MONTHLY_TOKEN_LIMIT: z.coerce.number().int().min(0).default(2_000_000),
   AI_TIMEOUT_MS: z.coerce.number().int().min(1000).max(180_000).default(45_000),
@@ -81,6 +83,8 @@ export type Config = {
     apiKey?: string;
     baseUrl: string;
     defaultModel: string;
+    transcribeModel: string;
+    voiceMaxBytes: number;
     /** Allowed models. Empty = any model the provider lists. */
     models: string[];
     monthlyTokenLimit: number;
@@ -122,6 +126,8 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): Config {
       apiKey: e.OPENROUTER_API_KEY,
       baseUrl: e.OPENROUTER_BASE_URL.replace(/\/+$/, ''),
       defaultModel: e.OPENROUTER_DEFAULT_MODEL,
+      transcribeModel: e.AI_TRANSCRIBE_MODEL,
+      voiceMaxBytes: e.AI_VOICE_MAX_BYTES,
       models: (e.OPENROUTER_MODELS ?? '').split(',').map((m) => m.trim()).filter(Boolean),
       monthlyTokenLimit: e.AI_MONTHLY_TOKEN_LIMIT,
       timeoutMs: e.AI_TIMEOUT_MS,

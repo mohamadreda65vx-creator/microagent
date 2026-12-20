@@ -1,5 +1,5 @@
 import type { Config } from '../config/env.js';
-import { AiError, type LlmProvider, type LlmRequest, type LlmResult, type ModelInfo } from './types.js';
+import { AiError, type ChatMessage, type LlmProvider, type LlmRequest, type LlmResult, type ModelInfo } from './types.js';
 
 type AiConfig = Config['ai'];
 
@@ -66,12 +66,17 @@ export class OpenRouterProvider implements LlmProvider {
     return base + Math.floor(Math.random() * Math.max(1, this.cfg.retryBaseMs / 2));
   }
 
+  private withAudio(messages: ChatMessage[], audio: { data: string; format: string }): unknown[] {
+    const i = messages.map((m) => m.role).lastIndexOf('user');
+    return messages.map((m, k) => (k === i ? { role: m.role, content: [{ type: 'text', text: m.content }, { type: 'input_audio', input_audio: { data: audio.data, format: audio.format } }] } : m));
+  }
+
   async chat(req: LlmRequest): Promise<LlmResult> {
     const started = Date.now();
     const maxAttempts = this.cfg.maxRetries + 1;
     const body = JSON.stringify({
       model: req.model,
-      messages: req.messages,
+      messages: req.audio ? this.withAudio(req.messages, req.audio) : req.messages,
       temperature: req.temperature ?? 0.3,
       max_tokens: req.maxTokens ?? 1200,
       ...(req.json ? { response_format: { type: 'json_object' } } : {}),

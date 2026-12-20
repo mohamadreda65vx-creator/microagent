@@ -5,7 +5,7 @@ import { useNavigate } from 'react-router-dom';
 import { Avatar, statusTone as tone } from './employee/shared';
 import { api } from '../../lib/api';
 import { useAuth } from '../../lib/auth';
-import type { AiEmployee } from '../../lib/types';
+import type { AiEmployee, EmployeeTemplate } from '../../lib/types';
 import { Badge, Button, Card, EmptyState, ErrorState, FormError, Modal, Skeleton, TextAreaField, TextField } from '../../components/ui/primitives';
 import { useToast } from '../../components/ui/Toast';
 
@@ -15,8 +15,11 @@ function NewEmployeeForm({ onCancel }: { onCancel: () => void }) {
   const toast = useToast();
   const nav = useNavigate();
   const [f, setF] = useState({ name: '', jobTitle: '', description: '' });
+  const [tpl, setTpl] = useState<EmployeeTemplate | null>(null);
+  const tpls = useQuery({ queryKey: ['ai-templates'], queryFn: () => api<{ items: EmployeeTemplate[] }>('/ai/templates') });
+  const pick = (x: EmployeeTemplate | null) => { setTpl(x); setF({ name: f.name, jobTitle: x ? x.jobTitle : '', description: x ? x.description : '' }); };
   const m = useMutation({
-    mutationFn: () => api<AiEmployee>('/ai-employees', { body: { ...f, name: f.name.trim() } }),
+    mutationFn: () => api<AiEmployee>('/ai-employees', { body: { ...f, name: f.name.trim(), ...(tpl ? { personality: tpl.personality, tasks: tpl.tasks, dialect: tpl.dialect, permissions: tpl.permissions, language: 'ar' } : {}) } }),
     onSuccess: async (e) => {
       await Promise.all([qc.invalidateQueries({ queryKey: ['ai-employees'] }), qc.invalidateQueries({ queryKey: ['overview'] })]);
       toast.success('Created. Next: choose its tasks and test it.');
@@ -26,6 +29,23 @@ function NewEmployeeForm({ onCancel }: { onCancel: () => void }) {
   return (
     <form onSubmit={(e) => { e.preventDefault(); m.mutate(); }} className="space-y-4">
       <FormError error={m.error} />
+      {tpls.data ? (
+        <div>
+          <p className="mb-1.5 text-sm font-medium text-mist-800">Start from a ready-made template (Arabic)</p>
+          <div className="grid max-h-56 grid-cols-2 gap-2 overflow-y-auto pr-1 sm:grid-cols-3">
+            <button type="button" onClick={() => pick(null)} className={`rounded-lg border px-2 py-2 text-left text-xs ${!tpl ? 'border-burgundy-600 bg-burgundy-50' : 'border-mist-200'}`}>✨ From scratch</button>
+            {tpls.data.items.map((x) => (
+              <button key={x.id} type="button" onClick={() => pick(x)} className={`rounded-lg border px-2 py-2 text-left text-xs ${tpl?.id === x.id ? 'border-burgundy-600 bg-burgundy-50' : 'border-mist-200'}`}>{x.emoji} {x.nameAr}</button>
+            ))}
+          </div>
+          {tpl ? (
+            <div className="mt-2 rounded-lg bg-mist-50 p-2.5 text-xs text-mist-700">
+              <p className="font-semibold">Before it goes live, add this to Knowledge:</p>
+              <ul className="mt-1 list-disc ps-5" dir="rtl">{tpl.checklist.map((c) => <li key={c}>{c}</li>)}</ul>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
       <TextField label="Name" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} maxLength={80} required autoFocus placeholder="e.g. Layla" />
       <TextField label="Role" value={f.jobTitle} onChange={(e) => setF({ ...f, jobTitle: e.target.value })} maxLength={120} placeholder="e.g. Customer support agent" />
       <TextAreaField label="What should this employee do?" value={f.description} onChange={(e) => setF({ ...f, description: e.target.value })} maxLength={1000} placeholder="Describe the role in a few sentences." />

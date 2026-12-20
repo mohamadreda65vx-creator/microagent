@@ -2,6 +2,7 @@ import { randomUUID, timingSafeEqual } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { audit } from '../agent/employee.js';
 import { runTurn } from '../agent/runtime.js';
+import { transcribeAudio } from '../ai/transcribe.js';
 import type { ChatMessage } from '../ai/types.js';
 import { withTenant } from '../db/tx.js';
 import type { Client } from '../db/pool.js';
@@ -543,6 +544,7 @@ export class ChannelManager {
     if (res.needsProfile) void this.track(this.fetchProfile(tenantId, ch, res.contactId, m.contactExternalId));
     // First time we see this conversation: read what was said BEFORE (the owner's own messages, older chat) so the AI does not answer blind.
     if (res.first) await this.backfillHistory(tenantId, ch, res.conversationId, m.contactExternalId, m.at);
+    if (m.attachments.some((a) => a.kind === 'audio')) await this.transcribeVoice(tenantId, ch, res.conversationId, res.messageId, m);
     if (res.aiPending) this.enqueueAi(tenantId, res.conversationId, ch.replyDelaySeconds ?? 0);
     if (res.isNew) this.app.workflows.fire(tenantId, 'new_contact', { platform: ch.type, conversationId: res.conversationId, contactId: res.contactId, channelId: ch.id, text: m.text, dedupe: `new_contact:${res.contactId}` });
     if (!isOptOut(m.text)) this.app.workflows.fire(tenantId, 'message_received', { platform: ch.type, conversationId: res.conversationId, contactId: res.contactId, channelId: ch.id, text: m.text, dedupe: `msg:${res.messageId}` });
@@ -590,6 +592,36 @@ export class ChannelManager {
       );
       return 'recorded' as const;
     });
+  }
+
+  /** Turn a voice note into text (kept in meta.voice; the original audio stays). Never blocks or breaks the message: failure just leaves the audio. */
+  private async transcribeVoice(tenantId: string, ch: ChannelRecord, conversationId: string, messageId: string, m: InboundMessage): Promise<void> {
+    const att = m.attachments.find((a) => a.kind === 'audio');
+    if (!att) return;
+    const note = async (voice: Record<string, unknown>) => {
+      await this.tx(tenantId, (c) => c.query(`UPDATE messages SET meta = meta || jsonb_build_object('voice', $2::jsonb) WHERE id = $1`, [messageId, JSON.stringify(voice)])).catch(() => undefined);
+    };
+    try {
+      const connector = this.connectorOf(ch);
+      if (!connector.download || !this.app.ai.configured) return void (await note({ status: 'unavailable' }));
+      if (att.size && att.size > this.app.config.ai.voiceMaxBytes) return void (await note({ status: 'too_long' }));
+      let timer: NodeJS.Timeout | undefined;
+      const work = (async () => {
+        const f = await connector.download!(this.context(ch), att);
+        if (f.data.length > this.app.config.ai.voiceMaxBytes) return 'too_long' as const;
+        return transcribeAudio(this.app.ai, tenantId, { data: f.data, mime: att.mime || f.mime }, this.app.config.ai.transcribeModel);
+      })();
+      const r = await Promise.race([work, new Promise<never>((_, rej) => { timer = setTimeout(() => rej(new Error('transcription timeout')), 45_000); })]).finally(() => clearTimeout(timer));
+      if (r === 'too_long') return void (await note({ status: 'too_long' }));
+      if (!r) return void (await note({ status: 'unclear' }));
+      await this.tx(tenantId, async (c) => {
+        await c.query(`UPDATE messages SET meta = meta || jsonb_build_object('voice', $2::jsonb) WHERE id = $1`, [messageId, JSON.stringify({ status: 'done', text: r.text, model: r.model })]);
+        await c.query(`UPDATE conversations SET last_message_preview = $2 WHERE id = $1 AND last_inbound_at >= now() - interval '1 minute'`, [conversationId, preview(`🎤 ${r.text}`, [])]);
+      });
+    } catch (e) {
+      this.app.log.warn({ err: e, channel: ch.id }, 'could not transcribe a voice note');
+      await note({ status: 'failed' });
+    }
   }
 
   /**
@@ -691,7 +723,7 @@ export class ChannelManager {
         )
       ).rows[0];
       if (!cv) return null;
-      const pending = (await c.query(`SELECT id, body, attachments FROM messages WHERE conversation_id = $1 AND ai_state = 'pending' ORDER BY created_at, id`, [conversationId])).rows;
+      const pending = (await c.query(`SELECT id, body, attachments, meta -> 'voice' ->> 'text' AS voice FROM messages WHERE conversation_id = $1 AND ai_state = 'pending' ORDER BY created_at, id`, [conversationId])).rows;
       if (pending.length === 0) return null;
       const ids = pending.map((p) => p.id);
       const skip = cv.handler !== 'ai' || !cv.employeeId || cv.employeeStatus !== 'active' || !cv.autoReply || !['connected', 'awaiting_approval'].includes(cv.channelStatus);
@@ -701,17 +733,17 @@ export class ChannelManager {
       }
       const hist = (
         await c.query(
-          `SELECT direction, body, attachments FROM messages WHERE conversation_id = $1 AND ai_state IS DISTINCT FROM 'pending' AND status <> 'failed' AND sender_type <> 'system'
+          `SELECT direction, body, attachments, meta -> 'voice' ->> 'text' AS voice FROM messages WHERE conversation_id = $1 AND ai_state IS DISTINCT FROM 'pending' AND status <> 'failed' AND sender_type <> 'system'
              AND (body <> '' OR jsonb_array_length(attachments) > 0)
            ORDER BY created_at DESC, id DESC LIMIT 40`,
           [conversationId],
         )
       ).rows.reverse();
-      const history: ChatMessage[] = hist.map((h: { direction: string; body: string; attachments: AttachmentMeta[] }) => ({
+      const history: ChatMessage[] = hist.map((h: { direction: string; body: string; attachments: AttachmentMeta[]; voice: string | null }) => ({
         role: h.direction === 'in' ? 'user' : 'assistant',
-        content: h.body || `[${h.attachments.map((a) => a.kind).join(', ') || 'file'} sent]`,
+        content: h.body || (h.voice ? `[voice note, transcribed] ${h.voice}` : `[${h.attachments.map((a) => a.kind).join(', ') || 'file'} sent]`),
       }));
-      const text = pending.map((p: { body: string; attachments: AttachmentMeta[] }) => p.body || `[the customer sent ${p.attachments.map((a) => a.kind).join(', ') || 'a file'}]`).join('\n');
+      const text = pending.map((p: { body: string; attachments: AttachmentMeta[]; voice: string | null }) => p.body || (p.voice ? `[voice note, transcribed] ${p.voice}` : `[the customer sent ${p.attachments.map((a) => a.kind).join(', ') || 'a file'}]`)).join('\n');
       return { employeeId: cv.employeeId as string, ids, history, text };
     });
     if (!ctx) return;

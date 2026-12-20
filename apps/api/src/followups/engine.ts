@@ -117,7 +117,7 @@ async function decide(app: FastifyInstance, tenantId: string, f: any, dueMs: num
     const hist = f.message
       ? []
       : (await c.query(
-          `SELECT direction, body, attachments FROM messages WHERE conversation_id = $1 AND status <> 'failed' AND sender_type <> 'system' AND (body <> '' OR jsonb_array_length(attachments) > 0) ORDER BY created_at DESC, id DESC LIMIT 40`,
+          `SELECT direction, body, attachments, meta -> 'voice' ->> 'text' AS voice FROM messages WHERE conversation_id = $1 AND status <> 'failed' AND sender_type <> 'system' AND (body <> '' OR jsonb_array_length(attachments) > 0) ORDER BY created_at DESC, id DESC LIMIT 40`,
           [f.conversation_id],
         )).rows.reverse();
     return { cv, hist };
@@ -140,9 +140,9 @@ async function decide(app: FastifyInstance, tenantId: string, f: any, dueMs: num
   let text: string | null = f.message;
   if (!text) {
     if (!cv.employeeId || cv.employeeStatus !== 'active') return { sent: false, stop: 'no_ai_employee' };
-    const history = hist.map((h: { direction: string; body: string; attachments: Array<{ kind: string }> }) => ({
+    const history = hist.map((h: { direction: string; body: string; attachments: Array<{ kind: string }>; voice: string | null }) => ({
       role: h.direction === 'in' ? ('user' as const) : ('assistant' as const),
-      content: h.body || `[${h.attachments.map((a) => a.kind).join(', ') || 'file'} sent]`,
+      content: h.body || (h.voice ? `[voice note, transcribed] ${h.voice}` : `[${h.attachments.map((a) => a.kind).join(', ') || 'file'} sent]`),
     }));
     const n = f.sends_done + 1;
     const ask =
