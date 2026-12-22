@@ -16,6 +16,8 @@
     "start": "npm run start -w @microagent/api",
     "db:setup": "bash infra/db/setup.sh",
     "db:migrate": "npm run migrate -w @microagent/api",
+    "backup:export": "npm run backup:export -w @microagent/api --",
+    "backup:restore": "npm run backup:restore -w @microagent/api --",
     "admin:create": "npm run admin:create -w @microagent/api --",
     "typecheck": "npm run typecheck -w @microagent/api && npm run typecheck -w @microagent/web",
     "test": "npm run test -w @microagent/api",

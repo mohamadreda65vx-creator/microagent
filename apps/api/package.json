@@ -8,6 +8,8 @@
     "build": "tsc -p tsconfig.build.json",
     "start": "node dist/server.js",
     "migrate": "tsx src/db/migrate.ts",
+    "backup:export": "tsx scripts/backup-export.ts",
+    "backup:restore": "tsx scripts/backup-restore.ts",
     "admin:create": "tsx scripts/create-platform-admin.ts",
     "typecheck": "tsc --noEmit",
     "test": "node --import tsx --test --test-concurrency=1 test/*.test.ts",

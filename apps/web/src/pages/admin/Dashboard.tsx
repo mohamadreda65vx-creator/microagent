@@ -28,6 +28,35 @@ function Bars({ values, label }: { values: Array<{ day: string; v: number }>; la
   return <div role="img" aria-label={label}><div className="flex h-24 items-end gap-0.5">{values.map((x) => <div key={x.day} title={`${x.day}: ${n(x.v)}`} className="min-w-px flex-1 rounded-t bg-burgundy-500/80" style={{ height: `${Math.max(2, (x.v / max) * 100)}%`, opacity: x.v ? 1 : 0.25 }} />)}</div><p className="mt-1 text-[10px] text-mist-500">{values[0]?.day} → {values.at(-1)?.day} · peak {n(max)}</p></div>;
 }
 
+function BackupCard() {
+  const toast = useToast();
+  const [password, setPassword] = useState('');
+  const [busy, setBusy] = useState<string | null>(null);
+  const download = async (kind: 'data' | 'env') => {
+    setBusy(kind);
+    try {
+      const res = await fetch(`/api/v1/platform/backup/${kind}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin', body: JSON.stringify({ password }) });
+      if (!res.ok) throw new Error(res.status === 403 ? 'Wrong password' : `Download failed (${res.status})`);
+      const name = /filename="([^"]+)"/.exec(res.headers.get('content-disposition') ?? '')?.[1] ?? `microagent-${kind}`;
+      const url = URL.createObjectURL(await res.blob());
+      const a = Object.assign(document.createElement('a'), { href: url, download: name });
+      document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
+      toast.success(kind === 'data' ? 'Data backup downloaded' : 'Settings file downloaded (keep it private)');
+    } catch (e) { toast.error((e as Error).message); } finally { setBusy(null); }
+  };
+  return (
+    <Card className="p-4">
+      <p className="text-sm font-medium">Full backup (move to another host)</p>
+      <p className="mb-3 text-xs text-mist-500">Two files: the data (all companies, conversations, settings) and the settings file (keys and variables). Keep both somewhere safe and private; together they let you restore everything on Railway or any server. See docs/BACKUP_AND_MOVE.md.</p>
+      <div className="flex flex-wrap items-end gap-2">
+        <div className="w-60"><TextField label="Your password (to confirm)" type="password" value={password} onChange={(e) => setPassword(e.target.value)} /></div>
+        <Button disabled={!password || busy !== null} onClick={() => download('data')}>{busy === 'data' ? 'Preparing…' : 'Download data'}</Button>
+        <Button variant="secondary" disabled={!password || busy !== null} onClick={() => download('env')}>{busy === 'env' ? 'Preparing…' : 'Download settings & keys'}</Button>
+      </div>
+    </Card>
+  );
+}
+
 function Manage({ c, onClose }: { c: Company; onClose: () => void }) {
   const qc = useQueryClient();
   const toast = useToast();
@@ -108,6 +137,7 @@ export default function Dashboard() {
               </tr>))}</tbody></table>
         </div>
       </Card>
+      <BackupCard />
       {manage ? <Manage c={manage} onClose={() => setManage(null)} /> : null}
     </div>
   );

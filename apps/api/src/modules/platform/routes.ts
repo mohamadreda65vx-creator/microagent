@@ -1,6 +1,9 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { notFound } from '../../shared/errors.js';
+import pg from 'pg';
+import { buildEnvFile, exportBackup } from '../../backup/archive.js';
+import { forbidden, notFound } from '../../shared/errors.js';
+import { verifyPassword } from '../../shared/security.js';
 
 /**
  * Platform Admin module. Uses the separate `microagent_platform` database role, whose
@@ -22,6 +25,28 @@ const TENANT_ROW = `
 export async function platformRoutes(app: FastifyInstance): Promise<void> {
   const pre = [app.authenticate, app.requirePlatformAdmin];
   const db = () => app.pools.platform;
+
+  // Full backup. The only place the running API opens an owner connection: short-lived, platform admins only,
+  // and the admin must type their password again. Every download is written to the audit log by the caller below.
+  const confirmed = async (req: import('fastify').FastifyRequest): Promise<void> => {
+    const { password } = z.object({ password: z.string().min(1).max(200) }).parse(req.body);
+    const c = new pg.Client({ connectionString: app.config.db.owner });
+    await c.connect();
+    try {
+      const r = await c.query(`SELECT password_hash FROM users WHERE id = $1`, [req.auth!.userId]);
+      if (!r.rows[0] || !(await verifyPassword(password, r.rows[0].password_hash))) throw forbidden('Wrong password', 'bad_password');
+    } finally { await c.end().catch(() => undefined); }
+    req.log.warn({ userId: req.auth!.userId, path: req.url }, 'platform backup downloaded');
+  };
+  const stamp = () => new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+  app.post('/platform/backup/data', { preHandler: pre }, async (req, reply) => {
+    await confirmed(req);
+    return reply.header('content-type', 'application/octet-stream').header('content-disposition', `attachment; filename="microagent-data-${stamp()}.mabak"`).header('cache-control', 'no-store').send(exportBackup(app.config.db.owner));
+  });
+  app.post('/platform/backup/env', { preHandler: pre }, async (req, reply) => {
+    await confirmed(req);
+    return reply.header('content-type', 'text/plain; charset=utf-8').header('content-disposition', `attachment; filename="microagent-env-${stamp()}.env"`).header('cache-control', 'no-store').send(buildEnvFile());
+  });
 
   app.get('/platform/summary', { preHandler: pre }, async () => {
     const { rows } = await db().query(`

@@ -1,0 +1,33 @@
+# One-command stack for a VPS (Hostinger etc.):  docker compose up -d
+# Needs a file named .env next to this one (see docs/BACKUP_AND_MOVE.md). Caddy gets the HTTPS certificate by itself.
+services:
+  db:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_ADMIN_PASSWORD:?set POSTGRES_ADMIN_PASSWORD in .env}
+      POSTGRES_DB: microagent
+    volumes: [dbdata:/var/lib/postgresql/data]
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U postgres"], interval: 5s, retries: 20 }
+  app:
+    build: .
+    restart: unless-stopped
+    depends_on: { db: { condition: service_healthy } }
+    env_file: .env
+    environment:
+      PORT: "4000"
+      HOST: 0.0.0.0
+      TRUST_PROXY: "true"
+      ADMIN_DATABASE_URL: postgres://postgres:${POSTGRES_ADMIN_PASSWORD}@db:5432/microagent
+      DATABASE_URL_OWNER: postgres://microagent_owner:${OWNER_PW}@db:5432/microagent
+      DATABASE_URL_APP: postgres://microagent_app:${APP_PW}@db:5432/microagent
+      DATABASE_URL_PLATFORM: postgres://microagent_platform:${PLATFORM_PW}@db:5432/microagent
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    depends_on: [app]
+    environment: { DOMAIN: "${DOMAIN:?set DOMAIN in .env}" }
+    command: caddy reverse-proxy --from ${DOMAIN} --to app:4000
+    volumes: [caddydata:/data]
+volumes: { dbdata: {}, caddydata: {} }
