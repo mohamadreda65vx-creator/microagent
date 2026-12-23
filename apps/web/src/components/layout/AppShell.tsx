@@ -1,5 +1,5 @@
 import { AnimatePresence, motion } from 'motion/react';
-import { ChevronDown, LayoutDashboard, LogOut, Menu, PanelLeftClose, PanelLeftOpen, Settings, ShieldCheck, X } from 'lucide-react';
+import { ChevronDown, Database, LayoutDashboard, LogOut, Menu, PanelLeftClose, PanelLeftOpen, Settings, ShieldCheck, X } from 'lucide-react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import clsx from 'clsx';
@@ -37,6 +37,9 @@ function SidebarLinks({ onNavigate, collapsed }: { onNavigate?: () => void; coll
           </NavLink>
           <NavLink to="/admin/companies" onClick={onNavigate} title={collapsed ? 'Companies' : undefined} aria-label="Companies" className={({ isActive }) => linkCls(isActive, collapsed)}>
             <ShieldCheck className="size-[18px]" strokeWidth={1.8} /> {collapsed ? null : 'Companies'}
+          </NavLink>
+          <NavLink to="/admin/backup" onClick={onNavigate} title={collapsed ? 'Backup' : undefined} aria-label="Backup" className={({ isActive }) => linkCls(isActive, collapsed)}>
+            <Database className="size-[18px]" strokeWidth={1.8} /> {collapsed ? null : 'Backup'}
           </NavLink>
         </>
       ) : null}
@@ -184,7 +187,7 @@ export function AppShell({ banner }: { banner?: ReactNode }) {
   const { pathname } = useLocation();
   const { me } = useAuth();
   const current = NAV.find((n) => (n.end ? pathname === n.to : pathname.startsWith(n.to)));
-  const title = me?.user.role === 'platform_admin' ? (pathname.startsWith('/admin/companies') ? 'Companies' : 'Platform dashboard') : (current?.label ?? 'Dashboard');
+  const title = me?.user.role === 'platform_admin' ? (pathname.startsWith('/admin/companies') ? 'Companies' : pathname.startsWith('/admin/backup') ? 'Backup' : 'Platform dashboard') : (current?.label ?? 'Dashboard');
 
   useEffect(() => setDrawer(false), [pathname]);
 

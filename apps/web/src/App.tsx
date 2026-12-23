@@ -22,6 +22,7 @@ import Settings from './pages/app/Settings';
 import Team from './pages/app/Team';
 import Workflows from './pages/app/Workflows';
 import AdminDashboard from './pages/admin/Dashboard';
+import AdminBackup from './pages/admin/Backup';
 import Performance from './pages/app/Performance';
 
 function NotFound() {
@@ -78,6 +79,7 @@ export default function App() {
         <Route path="/admin" element={<AppShell />}>
           <Route index element={<AdminDashboard />} />
           <Route path="companies" element={<Companies />} />
+          <Route path="backup" element={<AdminBackup />} />
           <Route path="*" element={<Navigate to="/admin" replace />} />
         </Route>
       </Route>

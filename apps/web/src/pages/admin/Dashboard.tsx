@@ -28,7 +28,7 @@ function Bars({ values, label }: { values: Array<{ day: string; v: number }>; la
   return <div role="img" aria-label={label}><div className="flex h-24 items-end gap-0.5">{values.map((x) => <div key={x.day} title={`${x.day}: ${n(x.v)}`} className="min-w-px flex-1 rounded-t bg-burgundy-500/80" style={{ height: `${Math.max(2, (x.v / max) * 100)}%`, opacity: x.v ? 1 : 0.25 }} />)}</div><p className="mt-1 text-[10px] text-mist-500">{values[0]?.day} → {values.at(-1)?.day} · peak {n(max)}</p></div>;
 }
 
-function BackupCard() {
+export function BackupCard() {
   const toast = useToast();
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState<string | null>(null);
