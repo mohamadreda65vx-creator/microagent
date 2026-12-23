@@ -25,15 +25,18 @@ describe('Full backup', () => {
 
   it('exports every table and restores it exactly into an emptied database', async () => {
     const before = await fingerprint();
-    assert.ok(Number(JSON.parse(before.users).n) >= 2 && Number(JSON.parse(before.ai_employees).n) >= 1);
+    assert.ok(Number(JSON.parse(before.users!).n) >= 2 && Number(JSON.parse(before.ai_employees!).n) >= 1);
     const file = await collect(exportBackup(ownerUrl()));
     assert.ok(file.length > 500);
     // wipe all data (keeps the schema), as a fresh server would be
     await env.owner.query(`TRUNCATE ${(await tables()).map((n) => `"${n}"`).join(', ')} CASCADE`);
     assert.equal((await env.owner.query('SELECT count(*)::int AS n FROM users')).rows[0].n, 0);
     const r = await restoreBackup(Readable.from(file), ownerUrl());
-    assert.ok(r.tables.users >= 2);
+    assert.ok((r.tables.users ?? 0) >= 2);
     assert.deepEqual(await fingerprint(), before);
+    // next auto id must not collide with restored rows
+    await env.owner.query(`INSERT INTO system_errors (source, code, message) VALUES ('test', 'after_restore', 'x')`);
+    await env.owner.query(`INSERT INTO system_errors (source, code, message) VALUES ('test', 'after_restore2', 'x')`);
   });
 
   it('refuses to restore over existing data', async () => {

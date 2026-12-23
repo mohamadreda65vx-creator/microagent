@@ -65,7 +65,7 @@ export function exportBackup(ownerUrl: string, onDone?: (m: BackupManifest) => v
   return out;
 }
 
-export interface RestoreResult { tables: Record<string, number>; mode: 'replica' | 'ordered' }
+export interface RestoreResult { tables: Record<string, number>; mode: 'replica' | 'deferred' }
 
 /** Loads a backup into a database whose schema already exists (migrations applied) and whose data tables are empty. */
 export async function restoreBackup(file: Readable, targetUrl: string, opts: { allowNonEmpty?: boolean; log?: (m: string) => void } = {}): Promise<RestoreResult> {
@@ -82,14 +82,12 @@ export async function restoreBackup(file: Readable, targetUrl: string, opts: { a
     }
     const applied = new Set((await c.query(`SELECT name FROM schema_migrations`)).rows.map((r) => r.name as string));
     await c.query('BEGIN');
-    let mode: 'replica' | 'ordered' = 'replica';
-    try { await c.query(`SET LOCAL session_replication_role = replica`); } catch { mode = 'ordered'; await c.query('ROLLBACK'); await c.query('BEGIN'); }
-    // Without superuser we cannot switch FK triggers off, so we defer what we can and the file is loaded parent-first.
-    const order = mode === 'ordered' ? await fkOrder(c, target) : null;
+    let mode: 'replica' | 'deferred' = 'replica';
+    try { await c.query(`SET LOCAL session_replication_role = replica`); } catch { mode = 'deferred'; await c.query('ROLLBACK'); await c.query('BEGIN'); }
+    if (mode === 'deferred') await deferForeignKeys(c);
     const lines = createInterface({ input: file.pipe(createGunzip()), crlfDelay: Infinity });
     const counts: Record<string, number> = {};
     let manifest: { migrations: string[] } | null = null;
-    const buffered: Record<string, unknown[][]> = {};
     for await (const line of lines) {
       if (!line.trim()) continue;
       const o = JSON.parse(line);
@@ -100,15 +98,17 @@ export async function restoreBackup(file: Readable, targetUrl: string, opts: { a
       } else if (o.t === 'rows') {
         if (!manifest) throw new Error('Invalid backup file (no manifest).');
         if (!target.includes(o.table)) { log(`skipping unknown table ${o.table}`); continue; }
-        if (order) (buffered[o.table] ??= []).push(o.rows);
-        else await insertRows(c, o.table, o.rows, counts);
+        await insertRows(c, o.table, o.rows, counts);
       } else if (o.t === 'end') break;
     }
     if (!manifest) throw new Error('Invalid backup file (no manifest).');
-    if (order) for (const t of order) for (const rows of buffered[t] ?? []) await insertRows(c, t, rows, counts);
-    // Sequences (if any table uses one) must continue after the restored ids.
-    const seqs = await c.query(`SELECT schemaname, sequencename FROM pg_sequences WHERE schemaname = 'public'`);
-    for (const s of seqs.rows) log(`note: sequence ${s.sequencename} not adjusted (none expected)`);
+    // Auto-numbered ids (bigserial) must continue after the highest restored id.
+    const seqs = await c.query(`SELECT s.relname AS seq, t.relname AS tbl, a.attname AS col FROM pg_class s JOIN pg_depend d ON d.objid = s.oid AND d.deptype IN ('a','i') JOIN pg_class t ON t.oid = d.refobjid JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = d.refobjsubid JOIN pg_namespace n ON n.oid = s.relnamespace WHERE s.relkind = 'S' AND n.nspname = 'public'`);
+    for (const r of seqs.rows) {
+      const max = Number((await c.query(`SELECT coalesce(max(${q(r.col)}), 0)::bigint AS m FROM ${q(r.tbl)}`)).rows[0].m);
+      if (max > 0) await c.query(`SELECT setval($1::regclass, $2, true)`, [`public.${q(r.seq)}`, max]);
+      log(`sequence ${r.seq} continues after ${max}`);
+    }
     await c.query('COMMIT');
     return { tables: counts, mode };
   } catch (e) {
@@ -125,18 +125,10 @@ async function insertRows(c: pg.Client, table: string, rows: unknown[], counts: 
   counts[table] = (counts[table] ?? 0) + rows.length;
 }
 
-/** Parent tables first (self references ignored). Cycles fall back to alphabetical for the rest. */
-async function fkOrder(c: pg.Client, tables: string[]): Promise<string[]> {
-  const { rows } = await c.query(`SELECT cl.relname AS child, pr.relname AS parent FROM pg_constraint k JOIN pg_class cl ON cl.oid = k.conrelid JOIN pg_class pr ON pr.oid = k.confrelid JOIN pg_namespace n ON n.oid = cl.relnamespace WHERE k.contype = 'f' AND n.nspname = 'public' AND cl.oid <> pr.oid`);
-  const deps = new Map<string, Set<string>>(tables.map((t) => [t, new Set()]));
-  for (const r of rows) deps.get(r.child)?.add(r.parent);
-  const done: string[] = []; const left = new Set(tables);
-  while (left.size) {
-    const ready = [...left].filter((t) => [...(deps.get(t) ?? [])].every((p) => !left.has(p) || p === t));
-    const next = ready.length ? ready : [...left].slice(0, 1);
-    for (const t of next) { done.push(t); left.delete(t); }
-  }
-  return done;
+/** Without superuser: make every foreign key deferrable (the table owner may) so rows can be loaded in any order, including circular references; they are all checked at COMMIT. */
+async function deferForeignKeys(c: pg.Client): Promise<void> {
+  const { rows } = await c.query(`SELECT cl.relname AS t, k.conname AS c FROM pg_constraint k JOIN pg_class cl ON cl.oid = k.conrelid JOIN pg_namespace n ON n.oid = cl.relnamespace WHERE k.contype = 'f' AND n.nspname = 'public'`);
+  for (const r of rows) await c.query(`ALTER TABLE ${q(r.t)} ALTER CONSTRAINT ${q(r.c)} DEFERRABLE INITIALLY DEFERRED`);
 }
 
 /** Environment file with everything the app needs (read from the running process). Includes secrets: treat it like a password. */
