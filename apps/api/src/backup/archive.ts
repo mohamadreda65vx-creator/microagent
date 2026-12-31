@@ -74,6 +74,8 @@ export async function restoreBackup(file: Readable, targetUrl: string, opts: { a
   await c.connect();
   try {
     const target = await listTables(c);
+    // Error log rows written while the empty server booted are throw-away: clear them so ids cannot clash.
+    if (!opts.allowNonEmpty && target.includes('system_errors')) await c.query(`DELETE FROM system_errors`);
     if (!opts.allowNonEmpty) {
       for (const t of target) {
         const n = Number((await c.query(`SELECT count(*)::int AS n FROM ${q(t)}`)).rows[0].n);

@@ -39,6 +39,25 @@ describe('Full backup', () => {
     await env.owner.query(`INSERT INTO system_errors (source, code, message) VALUES ('test', 'after_restore2', 'x')`);
   });
 
+  it('one-time /setup/restore: off without a token, token required, loads the file into an empty database', async () => {
+    const post = (headers: Record<string, string>, payload: Buffer) => env.app.inject({ method: 'POST', url: '/api/v1/setup/restore', payload, headers: { 'content-type': 'application/octet-stream', ...headers } });
+    const file = await collect(exportBackup(ownerUrl()));
+    const before = await fingerprint();
+    delete before.system_errors; // failed attempts below are logged here
+    assert.equal((await post({}, file)).statusCode, 404);
+    process.env.RESTORE_TOKEN = 'tok-tok-tok-tok-1234';
+    try {
+      assert.equal((await post({ 'x-restore-token': 'nope' }, file)).statusCode, 403);
+      assert.equal((await post({ 'x-restore-token': process.env.RESTORE_TOKEN }, file)).statusCode, 409); // data exists → refused
+      await env.owner.query(`TRUNCATE ${(await tables()).map((n) => `"${n}"`).join(', ')} CASCADE`);
+      const ok = await post({ 'x-restore-token': process.env.RESTORE_TOKEN }, file);
+      assert.equal(ok.statusCode, 200, ok.body + JSON.stringify((await env.owner.query('SELECT count(*)::int n FROM users')).rows));
+      const after = await fingerprint();
+      delete after.system_errors;
+      assert.deepEqual(after, before);
+    } finally { delete process.env.RESTORE_TOKEN; }
+  });
+
   it('refuses to restore over existing data', async () => {
     const file = await collect(exportBackup(ownerUrl()));
     await assert.rejects(restoreBackup(Readable.from(file), ownerUrl()), /not empty/);

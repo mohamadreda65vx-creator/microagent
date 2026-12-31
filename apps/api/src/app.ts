@@ -38,6 +38,7 @@ import { channelRoutes } from './modules/channels/routes.js';
 import { publicChannelRoutes } from './modules/channels/public.js';
 import { conversationRoutes } from './modules/conversations/routes.js';
 import { followupRoutes } from './modules/followups/routes.js';
+import { setupRoutes } from './modules/setup/routes.js';
 
 export interface BuildOptions {
   config: Config;
@@ -170,6 +171,7 @@ export async function buildApp(opts: BuildOptions): Promise<FastifyInstance> {
       await api.register(performanceRoutes);
       await api.register(platformDashboardRoutes);
       await api.register(publicChannelRoutes);
+      await api.register(setupRoutes);
       await api.register(overviewRoutes);
       await api.register(platformRoutes);
     },

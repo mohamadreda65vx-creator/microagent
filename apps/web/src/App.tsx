@@ -23,6 +23,7 @@ import Team from './pages/app/Team';
 import Workflows from './pages/app/Workflows';
 import AdminDashboard from './pages/admin/Dashboard';
 import AdminBackup from './pages/admin/Backup';
+import Restore from './pages/Restore';
 import Performance from './pages/app/Performance';
 
 function NotFound() {
@@ -42,6 +43,7 @@ export default function App() {
     <Routes>
       <Route path="/" element={<Landing />} />
       <Route path="/login" element={<Login />} />
+      <Route path="/restore" element={<Restore />} />
       <Route path="/signup" element={<Signup />} />
       <Route path="/forgot-password" element={<ForgotPassword />} />
       <Route path="/reset-password" element={<ResetPassword />} />
