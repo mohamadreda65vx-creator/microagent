@@ -12,6 +12,15 @@
  * ...) is dispatched as a `microagent-voice-action` CustomEvent on `window` instead of being applied directly —
  * a host site can listen for it and move its own page. Today that's a documented hook for later; the demo page at
  * /voice-demo applies the very same actions to itself directly, as a worked example.
+ *
+ * Audio-unlock: the single <audio> element is created and `.play()`-primed synchronously inside the button's own
+ * click handler (a real user gesture) and reused for every reply afterwards, instead of a fresh `new Audio()` built
+ * deep inside an async chain — the latter is what browsers' autoplay policy silently blocks.
+ *
+ * This stays plain CSS (no three.js/WebGL) on purpose: it ships to arbitrary third-party sites over one <script>
+ * tag, so bundle size and zero dependencies matter more here than on the first-party /voice-demo page, which has
+ * the full 3D avatar. The glow ring is still driven by the *real* speech amplitude (Web Audio AnalyserNode on the
+ * reply audio), not a canned animation, so it still reads as actually talking rather than a looping GIF.
  */
 export const VOICE_WIDGET_SCRIPT = String.raw`(function () {
   if (window.__microagentVoiceWidget) return;
@@ -22,7 +31,7 @@ export const VOICE_WIDGET_SCRIPT = String.raw`(function () {
   var Rec = window.SpeechRecognition || window.webkitSpeechRecognition;
   var lang = (navigator.language || 'en-US').toLowerCase().indexOf('ar') === 0 ? 'ar-EG' : (navigator.language || 'en-US');
 
-  var state = { active: false, mode: 'idle', rec: null, audio: null, ctrl: null, history: [] };
+  var state = { active: false, mode: 'idle', rec: null, audio: null, ctrl: null, history: [], analyser: null, raf: 0 };
 
   function el(tag, cls) { var n = document.createElement(tag); if (cls) n.className = cls; return n; }
 
@@ -33,25 +42,39 @@ export const VOICE_WIDGET_SCRIPT = String.raw`(function () {
   css.textContent =
     ':host{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif}*{box-sizing:border-box}' +
     '.wrap{display:flex;flex-direction:column;align-items:center;gap:6px}' +
-    '.ring{position:absolute;inset:-8px;border-radius:50%;border:3px solid #8B1E3F;opacity:0;}' +
-    '.btn{position:relative;width:64px;height:64px;border-radius:50%;border:0;background:#fff;box-shadow:0 8px 24px rgba(0,0,0,.25);cursor:pointer;font-size:30px;display:flex;align-items:center;justify-content:center;transition:transform .15s}' +
+    '.ring{position:absolute;inset:-10px;border-radius:50%;border:3px solid #de9fb3;opacity:0;pointer-events:none}' +
+    '.btn{position:relative;width:68px;height:68px;border-radius:50%;border:0;cursor:pointer;display:flex;align-items:center;justify-content:center;' +
+      'background:radial-gradient(circle at 32% 28%,#fff 0%,#faf3f5 45%,#f0dbe2 100%);' +
+      'box-shadow:0 10px 26px rgba(90,20,40,.28),inset 0 1px 2px rgba(255,255,255,.9),inset 0 -6px 10px rgba(145,47,80,.12);' +
+      'transition:transform .15s;animation:breathe 3.6s ease-in-out infinite}' +
     '.btn:active{transform:scale(.94)}' +
-    '.ears{position:absolute;top:-10px;width:100%;display:flex;justify-content:space-between;padding:0 6px;pointer-events:none}' +
-    '.ears span{width:10px;height:20px;background:#fff;border-radius:6px 6px 0 0;box-shadow:0 4px 10px rgba(0,0,0,.15)}' +
+    '.face{position:relative;width:60%;height:60%;display:flex;align-items:center;justify-content:center}' +
+    '.ears{position:absolute;top:-16px;width:100%;display:flex;justify-content:space-between;padding:0 10px;pointer-events:none}' +
+    '.ears span{width:11px;height:24px;border-radius:7px 7px 3px 3px;background:linear-gradient(180deg,#fff,#f3dfe5);box-shadow:0 3px 8px rgba(90,20,40,.18);transform-origin:bottom center;animation:sway 2.6s ease-in-out infinite}' +
+    '.ears span:last-child{animation-delay:.4s}' +
+    '.eye{width:7px;height:7px;border-radius:50%;background:#912f50;margin:0 4px;box-shadow:0 0 6px 1px rgba(145,47,80,.5)}' +
+    '.bar{position:absolute;bottom:14px;left:50%;width:22px;height:5px;border-radius:3px;background:#912f50;transform:translateX(-50%) scaleY(1);transform-origin:center;transition:transform .06s linear,background .2s}' +
     '.mode-listening .ring{opacity:1;animation:pulse 1.1s ease-out infinite}' +
-    '.mode-thinking .face{animation:spin 1s linear infinite}' +
-    '.mode-speaking .face{animation:bounce .35s ease-in-out infinite alternate}' +
-    '@keyframes pulse{0%{transform:scale(1);opacity:.7}100%{transform:scale(1.55);opacity:0}}' +
-    '@keyframes spin{50%{transform:rotate(180deg)}100%{transform:rotate(360deg)}}' +
-    '@keyframes bounce{from{transform:scale(1)}to{transform:scale(1.18)}}' +
-    '.label{font-size:11px;color:#fff;background:#222;padding:3px 9px;border-radius:10px;opacity:.9;max-width:160px;text-align:center}';
+    '.mode-listening .eye{background:#de9fb3;box-shadow:0 0 8px 2px rgba(222,159,179,.8)}' +
+    '.mode-thinking .btn{animation:breathe 3.6s ease-in-out infinite,tilt 1.6s ease-in-out infinite}' +
+    '.mode-thinking .eye{animation:blink 1s ease-in-out infinite}' +
+    '.mode-speaking .bar{background:#de9fb3}' +
+    '@keyframes breathe{0%,100%{transform:translateY(0) scale(1)}50%{transform:translateY(-3px) scale(1.015)}}' +
+    '@keyframes sway{0%,100%{transform:rotate(-6deg)}50%{transform:rotate(6deg)}}' +
+    '@keyframes pulse{0%{transform:scale(1);opacity:.7}100%{transform:scale(1.6);opacity:0}}' +
+    '@keyframes tilt{0%,100%{transform:rotate(0)}50%{transform:rotate(-4deg)}}' +
+    '@keyframes blink{0%,92%,100%{transform:scaleY(1)}96%{transform:scaleY(.15)}}' +
+    '.label{font-size:11px;color:#fff;background:#2a0a16;padding:3px 9px;border-radius:10px;opacity:.92;max-width:170px;text-align:center}';
   var wrap = el('div', 'wrap mode-idle');
   var btn = el('button', 'btn'); btn.setAttribute('aria-label', 'Talk');
   var ring = el('div', 'ring');
   var ears = el('div', 'ears'); ears.appendChild(el('span')); ears.appendChild(el('span'));
-  var face = el('span', 'face'); face.textContent = '\u{1F430}'; // rabbit face — the robot bunny avatar
-  btn.appendChild(ring); btn.appendChild(ears); btn.appendChild(face);
-  var label = el('div', 'label'); label.style.display = 'none'; label.textContent = '\u{1F399}\u{FE0F}';
+  var face = el('div', 'face');
+  var eyeL = el('span', 'eye'); var eyeR = el('span', 'eye');
+  face.appendChild(eyeL); face.appendChild(eyeR);
+  var bar = el('div', 'bar');
+  btn.appendChild(ring); btn.appendChild(ears); btn.appendChild(face); btn.appendChild(bar);
+  var label = el('div', 'label'); label.style.display = 'none';
   wrap.appendChild(btn); wrap.appendChild(label);
   root.appendChild(css); root.appendChild(wrap);
   document.body.appendChild(host);
@@ -63,14 +86,27 @@ export const VOICE_WIDGET_SCRIPT = String.raw`(function () {
     wrap.className = 'wrap mode-' + m;
     label.style.display = m === 'idle' ? 'none' : 'block';
     label.textContent = m === 'listening' ? 'Listening… tap to stop' : m === 'thinking' ? 'Thinking…' : m === 'speaking' ? 'Speaking… tap to stop' : '';
+    if (m !== 'speaking') { bar.style.transform = 'translateX(-50%) scaleY(1)'; }
   }
+
+  function meterLoop() {
+    state.raf = requestAnimationFrame(meterLoop);
+    if (state.mode !== 'speaking' || !state.analyser) return;
+    var data = new Uint8Array(state.analyser.fftSize);
+    state.analyser.getByteTimeDomainData(data);
+    var sum = 0;
+    for (var i = 0; i < data.length; i++) { var v = (data[i] - 128) / 128; sum += v * v; }
+    var amp = Math.min(1, Math.sqrt(sum / data.length) * 4.5);
+    bar.style.transform = 'translateX(-50%) scaleY(' + (1 + amp * 5.5).toFixed(2) + ')';
+  }
+  state.raf = requestAnimationFrame(meterLoop);
 
   function stopAll() {
     state.active = false;
     try { state.rec && state.rec.abort(); } catch (e) {}
     try { state.audio && state.audio.pause(); } catch (e) {}
     try { state.ctrl && state.ctrl.abort(); } catch (e) {}
-    state.rec = null; state.audio = null; state.ctrl = null;
+    state.rec = null; state.ctrl = null;
     setMode('idle');
   }
 
@@ -108,23 +144,48 @@ export const VOICE_WIDGET_SCRIPT = String.raw`(function () {
   function speak(text) {
     if (!state.active) return;
     if (!text) { listenOnce(); return; }
+    var audio = state.audio;
+    if (!audio) { listenOnce(); return; } // no unlocked element — shouldn't happen, the click handler always makes one
     setMode('speaking');
     fetch(base + '/speak', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: text }) })
       .then(function (r) { if (!r.ok) throw new Error('tts'); return r.blob(); })
       .then(function (blob) {
         if (!state.active) return;
         var url = URL.createObjectURL(blob);
-        var audio = new Audio(url);
-        state.audio = audio;
+        var prevUrl = audio.dataset.blobUrl;
+        audio.src = url;
+        audio.dataset.blobUrl = url;
         audio.onended = function () { URL.revokeObjectURL(url); if (state.active) listenOnce(); };
-        audio.onerror = function () { URL.revokeObjectURL(url); if (state.active) listenOnce(); };
-        audio.play().catch(function () { if (state.active) listenOnce(); });
+        audio.onerror = function () { URL.revokeObjectURL(url); label.textContent = 'Could not play audio'; if (state.active) listenOnce(); };
+        if (prevUrl) URL.revokeObjectURL(prevUrl);
+        return audio.play();
       })
-      .catch(function () { if (state.active) listenOnce(); });
+      .catch(function () {
+        label.style.display = 'block'; label.textContent = 'Voice reply failed — listening again';
+        if (state.active) listenOnce();
+      });
   }
 
   btn.addEventListener('click', function () {
-    if (!state.active) { state.active = true; listenOnce(); } else { stopAll(); }
+    if (state.active) { stopAll(); return; }
+    // Created + primed synchronously inside this real click so the browser treats it as user-unlocked, then reused
+    // for every reply for the rest of the session (a later new Audio() deep in an async chain gets silently blocked).
+    if (!state.audio) {
+      var a = new Audio('data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=');
+      state.audio = a;
+      a.play().catch(function () {});
+      try {
+        var Ctx = window.AudioContext || window.webkitAudioContext;
+        var ctx = new Ctx();
+        var src = ctx.createMediaElementSource(a);
+        var analyser = ctx.createAnalyser();
+        analyser.fftSize = 256; analyser.smoothingTimeConstant = 0.6;
+        src.connect(analyser); analyser.connect(ctx.destination);
+        state.analyser = analyser;
+      } catch (e) { /* the voice bar just won't react to real amplitude; playback itself is unaffected */ }
+    }
+    state.active = true;
+    listenOnce();
   });
 })();
 `;

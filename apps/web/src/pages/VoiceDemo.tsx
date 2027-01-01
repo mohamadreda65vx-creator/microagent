@@ -1,10 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import VoiceAvatar3D, { type VoiceAvatarMode } from '../components/brand/VoiceAvatar3D';
 
 /**
  * Public demo: a voice employee that controls this very page (no login, no tenant). Speech-to-text runs in the
  * browser (Web Speech API, free). Speech OUT is real Gemini TTS from the server (POST /voice-demo/speak) — a much
  * better voice than the browser's own. One tap starts a continuous conversation (listen → reply → speak → listen
  * again); a tap at ANY point stops everything immediately, mid-sentence if need be.
+ *
+ * Audio-autoplay note: browsers only allow `audio.play()` on an element that has been "unlocked" by a genuine user
+ * gesture. We create ONE <audio> element inside the click handler that starts the session (toggle()) and reuse that
+ * same element for every reply for the rest of the session — a fresh `new Audio()` created later, deep inside an
+ * async chain, is not reliably treated as gesture-continuation and browsers can silently block it.
+ *
  * See apps/api/src/modules/voice-demo/routes.ts and apps/api/src/ai/tts.ts.
  */
 
@@ -42,7 +49,8 @@ function getRecognitionCtor(): (new () => SpeechRecognitionLike) | null {
   return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null;
 }
 
-const looksArabic = (s: string) => /[\u0600-\u06FF]/.test(s);
+// A ~0.1s silent WAV — used only to "unlock" the persistent <audio> element inside the user's click gesture.
+const SILENT_WAV = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=';
 
 const MODE_LABEL: Record<Mode, string> = {
   idle: 'اضغط وكلّمه',
@@ -58,17 +66,16 @@ export default function VoiceDemo() {
   const [selectedSize, setSelectedSize] = useState<string | null>(null);
   const [visible, setVisible] = useState<Set<string> | null>(null);
   const [cart, setCart] = useState<Array<{ id: string; size: string }>>([]);
-  const [history, setHistory] = useState<Array<{ role: 'user' | 'assistant'; content: string }>>([]);
   const [mode, setMode] = useState<Mode>('idle');
-  const [lastHeard, setLastHeard] = useState('');
+  const [reply, setReply] = useState(''); // the employee's own last spoken line — never the customer's
   const [error, setError] = useState<string | null>(null);
+  const [audioEl, setAudioEl] = useState<HTMLAudioElement | null>(null);
 
   const activeRef = useRef(false); // whether the conversation session is still "on" (survives re-renders instantly)
   const recRef = useRef<SpeechRecognitionLike | null>(null);
-  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null); // the single, gesture-unlocked <audio> element, reused every turn
   const ctrlRef = useRef<AbortController | null>(null);
-  const historyRef = useRef(history);
-  historyRef.current = history;
+  const historyRef = useRef<Array<{ role: 'user' | 'assistant'; content: string }>>([]);
   const RecCtor = useMemo(() => getRecognitionCtor(), []);
 
   useEffect(() => {
@@ -110,7 +117,7 @@ export default function VoiceDemo() {
     try { recRef.current?.abort(); } catch { /* ignore */ }
     try { audioRef.current?.pause(); } catch { /* ignore */ }
     try { ctrlRef.current?.abort(); } catch { /* ignore */ }
-    recRef.current = null; audioRef.current = null; ctrlRef.current = null;
+    recRef.current = null; ctrlRef.current = null;
     setMode('idle');
   }
 
@@ -123,7 +130,6 @@ export default function VoiceDemo() {
     rec.continuous = false;
     rec.onresult = (e: any) => {
       const text = e.results?.[0]?.[0]?.transcript ?? '';
-      setLastHeard(text);
       if (text.trim()) void sendTurn(text.trim()); else listenOnce();
     };
     rec.onerror = () => stopAll();
@@ -142,11 +148,12 @@ export default function VoiceDemo() {
       const j = await res.json();
       if (!res.ok) throw new Error(j?.error?.message ?? 'Request failed');
       if (!activeRef.current) return;
-      const reply: string = j.reply ?? '';
+      const replyText: string = j.reply ?? '';
       const actions: Action[] = Array.isArray(j.actions) ? j.actions : [];
-      setHistory((h) => [...h, { role: 'user', content: message }, { role: 'assistant', content: reply }]);
+      historyRef.current = [...historyRef.current, { role: 'user', content: message }, { role: 'assistant', content: replyText }];
+      setReply(replyText);
       applyActions(actions);
-      void speak(reply);
+      void speak(replyText);
     } catch (e) {
       if ((e as Error).name === 'AbortError') return;
       setError((e as Error).message);
@@ -157,95 +164,115 @@ export default function VoiceDemo() {
   async function speak(text: string) {
     if (!activeRef.current) return;
     if (!text) return listenOnce();
+    const audio = audioRef.current;
+    if (!audio) return listenOnce(); // no unlocked element (shouldn't happen — toggle() always creates one)
     setMode('speaking');
     try {
       const res = await fetch('/api/v1/voice-demo/speak', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text }) });
       if (!activeRef.current) return;
-      if (!res.ok) throw new Error('tts');
+      if (!res.ok) throw new Error('الرد الصوتي مش شغال دلوقتي.');
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
-      const audio = new Audio(url);
-      audioRef.current = audio;
+      const prevUrl = audio.dataset.blobUrl;
+      audio.src = url;
+      audio.dataset.blobUrl = url;
       audio.onended = () => { URL.revokeObjectURL(url); if (activeRef.current) listenOnce(); };
-      audio.onerror = () => { URL.revokeObjectURL(url); if (activeRef.current) listenOnce(); };
-      await audio.play().catch(() => { if (activeRef.current) listenOnce(); });
-    } catch {
-      // The spoken voice failed (e.g. TTS not configured) — still let the conversation continue by voice input,
-      // the customer just won't hear this one reply aloud.
+      audio.onerror = () => { URL.revokeObjectURL(url); setError('تعذّر تشغيل الصوت في المتصفح.'); if (activeRef.current) listenOnce(); };
+      if (prevUrl) URL.revokeObjectURL(prevUrl);
+      await audio.play();
+    } catch (e) {
+      // Surface this instead of silently retrying — a silent failure here is exactly what made v2 look broken.
+      setError((e as Error).message || 'تعذّر تشغيل الصوت.');
       if (activeRef.current) listenOnce();
     }
   }
 
   function toggle() {
-    if (!activeRef.current) { activeRef.current = true; setLastHeard(''); listenOnce(); } else { stopAll(); }
+    if (activeRef.current) { stopAll(); return; }
+    // Must happen synchronously inside this click handler so the browser treats the element as user-unlocked.
+    let audio = audioRef.current;
+    if (!audio) {
+      audio = new Audio(SILENT_WAV);
+      audioRef.current = audio;
+      setAudioEl(audio);
+    }
+    audio.play().catch(() => { /* priming is best-effort; real playback still gets its own error handling */ });
+    activeRef.current = true;
+    setReply('');
+    setError(null);
+    listenOnce();
   }
 
+  const avatarMode: VoiceAvatarMode = mode === 'listening' ? 'listening' : mode === 'thinking' ? 'thinking' : mode === 'speaking' ? 'speaking' : 'idle';
+
   return (
-    <div dir="rtl" className="mx-auto max-w-3xl p-6 font-sans">
+    <div dir="rtl" className="mx-auto max-w-6xl p-6 font-sans">
       <h1 className="mb-1 text-2xl font-bold">متجر تجريبي — موظف بيتكلم بالصوت</h1>
-      <p className="mb-6 text-sm text-neutral-500">اضغط على الأرنوب وقول له مثلًا: "عايز سويت شيرت أسود". هو هيفضل يتكلم معاك لحد ما تضغط عليه تاني يوقف — حتى لو لسه بيتكلم.</p>
+      <p className="mb-6 text-sm text-neutral-500">اضغط على الموظف وقول له مثلًا: "عايز سويت شيرت أسود". هو هيفضل يتكلم معاك لحد ما تضغط عليه تاني يوقف — حتى لو لسه بيتكلم.</p>
 
-      <div className="mb-6 flex items-center gap-4">
-        <button
-          onClick={toggle}
-          disabled={mode === 'unsupported'}
-          aria-label="تكلم مع الموظف"
-          className={`relative flex size-20 items-center justify-center rounded-full bg-white text-4xl shadow-lg transition active:scale-95 disabled:opacity-50 ${mode === 'listening' ? 'animate-pulse ring-4 ring-rose-400' : ''} ${mode === 'speaking' ? 'animate-bounce' : ''} ${mode === 'thinking' ? 'animate-spin' : ''}`}
-        >
-          🐰
-        </button>
-        <div>
-          <p className="font-medium">{MODE_LABEL[mode]}</p>
-          {lastHeard ? <p className="text-sm text-neutral-500">سمعت: «{lastHeard}»</p> : null}
-          {error ? <p className="text-sm text-red-600">{error}</p> : null}
-        </div>
-      </div>
-
-      {history.length > 0 ? (
-        <div className="mb-6 max-h-40 space-y-1 overflow-y-auto rounded-lg bg-neutral-50 p-3 text-sm">
-          {history.slice(-6).map((m, i) => (
-            <p key={i} className={m.role === 'user' ? 'text-neutral-700' : 'font-medium text-rose-800'} dir={looksArabic(m.content) ? 'rtl' : 'ltr'}>
-              {m.role === 'user' ? '🧑 ' : '🐰 '} {m.content}
-            </p>
-          ))}
-        </div>
-      ) : null}
-
-      {openProduct ? (
-        <div className="mb-6 rounded-xl border border-rose-200 bg-rose-50 p-4">
-          <div className="flex items-center gap-3">
-            <span className="text-4xl">{openProduct.image}</span>
-            <div>
-              <p className="font-semibold">{openProduct.name}</p>
-              <p className="text-sm text-neutral-600">{openProduct.price} {openProduct.currency}</p>
+      <div className="flex flex-col gap-8 lg:flex-row-reverse">
+        {/* Side panel: the 3D avatar. Always animating; only its own spoken reply is ever shown here. */}
+        <div className="shrink-0 lg:sticky lg:top-6 lg:self-start">
+          <button
+            onClick={toggle}
+            disabled={mode === 'unsupported'}
+            aria-label="تكلم مع الموظف"
+            className="block w-full overflow-hidden rounded-2xl border border-rose-100 bg-gradient-to-b from-rose-50 via-white to-rose-50 shadow-xl transition active:scale-[0.98] disabled:opacity-50 lg:w-72"
+          >
+            <div className="h-72 w-full lg:h-80">
+              <VoiceAvatar3D mode={avatarMode} audioEl={audioEl} className="h-full w-full" />
             </div>
-          </div>
-          <div className="mt-3 flex flex-wrap gap-2">
-            {openProduct.sizes.map((s) => (
-              <span key={s} className={`rounded-full border px-3 py-1 text-sm ${selectedSize === s ? 'border-rose-700 bg-rose-700 text-white' : 'border-neutral-300'}`}>{s}</span>
+            <div className="border-t border-rose-100 bg-white/70 px-4 py-3 text-center">
+              <p className="text-sm font-medium text-neutral-700">{MODE_LABEL[mode]}</p>
+            </div>
+          </button>
+          {reply ? (
+            <div className="mt-3 rounded-xl bg-rose-800 px-4 py-3 text-sm text-white shadow" dir="rtl">
+              {reply}
+            </div>
+          ) : null}
+          {error ? <p className="mt-2 text-sm text-red-600">{error}</p> : null}
+        </div>
+
+        {/* Main column: the store itself, which the employee controls live. */}
+        <div className="min-w-0 flex-1">
+          {openProduct ? (
+            <div className="mb-6 rounded-xl border border-rose-200 bg-rose-50 p-4">
+              <div className="flex items-center gap-3">
+                <span className="text-4xl">{openProduct.image}</span>
+                <div>
+                  <p className="font-semibold">{openProduct.name}</p>
+                  <p className="text-sm text-neutral-600">{openProduct.price} {openProduct.currency}</p>
+                </div>
+              </div>
+              <div className="mt-3 flex flex-wrap gap-2">
+                {openProduct.sizes.map((s) => (
+                  <span key={s} className={`rounded-full border px-3 py-1 text-sm ${selectedSize === s ? 'border-rose-700 bg-rose-700 text-white' : 'border-neutral-300'}`}>{s}</span>
+                ))}
+              </div>
+              {selectedSize ? <p className="mt-2 text-sm text-neutral-600">المقاس المختار: {selectedSize}</p> : null}
+            </div>
+          ) : null}
+
+          <div className="grid grid-cols-2 gap-4 sm:grid-cols-3">
+            {shown.map((p) => (
+              <button key={p.id} onClick={() => { setOpenId(p.id); setSelectedSize(null); }} className={`rounded-xl border p-3 text-center transition hover:shadow ${openId === p.id ? 'border-rose-700' : 'border-neutral-200'}`}>
+                <div className="text-4xl">{p.image}</div>
+                <p className="mt-2 text-sm font-medium">{p.name}</p>
+                <p className="text-xs text-neutral-500">{p.price} {p.currency}</p>
+              </button>
             ))}
           </div>
-          {selectedSize ? <p className="mt-2 text-sm text-neutral-600">المقاس المختار: {selectedSize}</p> : null}
+
+          <div className="mt-6 rounded-xl bg-neutral-900 p-4 text-white">
+            <p className="mb-1 text-sm font-medium">🛒 السلة ({cart.length})</p>
+            {cart.length === 0 ? <p className="text-sm text-neutral-400">لسه مفيش حاجة في السلة.</p> : (
+              <ul className="text-sm text-neutral-200">
+                {cart.map((c, i) => { const p = products.find((x) => x.id === c.id); return <li key={i}>{p?.name} — مقاس {c.size}</li>; })}
+              </ul>
+            )}
+          </div>
         </div>
-      ) : null}
-
-      <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
-        {shown.map((p) => (
-          <button key={p.id} onClick={() => { setOpenId(p.id); setSelectedSize(null); }} className={`rounded-xl border p-3 text-center transition hover:shadow ${openId === p.id ? 'border-rose-700' : 'border-neutral-200'}`}>
-            <div className="text-4xl">{p.image}</div>
-            <p className="mt-2 text-sm font-medium">{p.name}</p>
-            <p className="text-xs text-neutral-500">{p.price} {p.currency}</p>
-          </button>
-        ))}
-      </div>
-
-      <div className="mt-6 rounded-xl bg-neutral-900 p-4 text-white">
-        <p className="mb-1 text-sm font-medium">🛒 السلة ({cart.length})</p>
-        {cart.length === 0 ? <p className="text-sm text-neutral-400">لسه مفيش حاجة في السلة.</p> : (
-          <ul className="text-sm text-neutral-200">
-            {cart.map((c, i) => { const p = products.find((x) => x.id === c.id); return <li key={i}>{p?.name} — مقاس {c.size}</li>; })}
-          </ul>
-        )}
       </div>
     </div>
   );
