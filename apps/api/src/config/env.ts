@@ -53,6 +53,13 @@ const schema = z.object({
   AI_TIMEOUT_MS: z.coerce.number().int().min(1000).max(180_000).default(45_000),
   AI_MAX_RETRIES: z.coerce.number().int().min(0).max(6).default(3),
   AI_RETRY_BASE_MS: z.coerce.number().int().min(0).max(10_000).default(400),
+  // ── Text-to-speech (Gemini, called directly — not through OpenRouter). Optional: voice replies are skipped without it.
+  GEMINI_API_KEY: z.preprocess(emptyToUndefined, z.string().optional()),
+  GEMINI_BASE_URL: z.string().url().default('https://generativelanguage.googleapis.com/v1beta'),
+  AI_TTS_MODEL: z.string().default('gemini-2.5-flash-preview-tts'),
+  AI_TTS_VOICE: z.string().default('Kore'),
+  AI_TTS_MAX_CHARS: z.coerce.number().int().positive().default(600),
+  AI_TTS_TIMEOUT_MS: z.coerce.number().int().min(1000).max(60_000).default(20_000),
   // ── Channels (Part 3)
   /** 32 random bytes, base64. Encrypts channel credentials at rest and signs widget/OAuth tokens. */
   CHANNEL_SECRET_KEY: z.preprocess(emptyToUndefined, z.string().optional()),
@@ -91,6 +98,14 @@ export type Config = {
     timeoutMs: number;
     maxRetries: number;
     retryBaseMs: number;
+  };
+  tts: {
+    apiKey?: string;
+    baseUrl: string;
+    model: string;
+    voice: string;
+    maxChars: number;
+    timeoutMs: number;
   };
   allowPrivateFetch: boolean;
   channels: {
@@ -133,6 +148,14 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): Config {
       timeoutMs: e.AI_TIMEOUT_MS,
       maxRetries: e.AI_MAX_RETRIES,
       retryBaseMs: e.AI_RETRY_BASE_MS,
+    },
+    tts: {
+      apiKey: e.GEMINI_API_KEY,
+      baseUrl: e.GEMINI_BASE_URL.replace(/\/+$/, ''),
+      model: e.AI_TTS_MODEL,
+      voice: e.AI_TTS_VOICE,
+      maxChars: e.AI_TTS_MAX_CHARS,
+      timeoutMs: e.AI_TTS_TIMEOUT_MS,
     },
     channels: {
       secretKey: e.CHANNEL_SECRET_KEY ? Buffer.from(e.CHANNEL_SECRET_KEY, 'base64') : undefined,

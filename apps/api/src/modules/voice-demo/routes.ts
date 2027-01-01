@@ -1,22 +1,28 @@
 import { randomBytes } from 'node:crypto';
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import { fitConversation, readModelAnswer } from '../../ai/context.js';
 import type { ChatMessage } from '../../ai/types.js';
 import { AiError } from '../../ai/types.js';
+import { synthesizeSpeech, TtsError } from '../../ai/tts.js';
+import { VOICE_WIDGET_SCRIPT } from '../../channels/voice-widget-script.js';
 import { withoutTenant } from '../../db/tx.js';
 import { pgCode } from '../../shared/errors.js';
 import { hashPassword } from '../../shared/security.js';
 
 /**
- * A public, self-contained demo of a voice-controlled sales employee for a web store. No signup, no tenant dashboard:
- * everything (catalog, prompt, actions) lives in this one file so it can be shown today. Speech-to-text and
- * text-to-speech both happen in the visitor's browser (Web Speech API) — free, and this endpoint only ever
- * receives/returns plain text, so the only real cost is one short LLM call per turn.
+ * A public, self-contained demo of a voice-controlled sales employee for a web store — and an embeddable widget
+ * (`GET /voice-widget.js`) that puts the same employee on ANY website with one script tag. No signup, no tenant
+ * dashboard: everything (catalog, prompt, actions) lives in this module so it can be shown today.
+ *
+ * Speech-to-text runs in the visitor's browser (Web Speech API, free). Speech OUT is real Gemini TTS (see
+ * `ai/tts.ts`) — a noticeably better voice than the browser's own, and the reason these routes cost real money per
+ * reply and are rate-limited accordingly. These endpoints are deliberately open to any origin (no cookies, no
+ * secrets, nothing tenant-specific yet) so the same widget script works when embedded on a third-party site.
  *
  * Phase 2 (for a real customer): move the catalog into `knowledge_items`, reuse `runTurn`'s policy engine for
- * `add_to_cart`, and make the actions apply to the merchant's real platform (Shopify/Salla/WooCommerce/custom)
- * instead of this demo page's in-memory cart.
+ * `add_to_cart`, meter TTS like every other AI call, and make the actions apply to the merchant's real platform
+ * (Shopify/Salla/WooCommerce/custom) instead of this demo page's in-memory cart.
  */
 
 export interface DemoProduct {
@@ -110,10 +116,27 @@ async function demoTenant(app: FastifyInstance): Promise<string> {
   }
 }
 
+const speakSchema = z.object({ text: z.string().trim().min(1).max(600) });
+
+/** Open CORS (any origin): these routes carry no cookies/secrets and must work when embedded on a third-party site. */
+function cors(reply: FastifyReply): void {
+  reply.header('Access-Control-Allow-Origin', '*').header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS').header('Access-Control-Allow-Headers', 'Content-Type');
+}
+
 export async function voiceDemoRoutes(app: FastifyInstance): Promise<void> {
-  app.get('/voice-demo/catalog', { config: { rateLimit: { max: 60, timeWindow: '1 minute' } } }, async () => ({ products: DEMO_CATALOG }));
+  app.get('/voice-widget.js', { config: { rateLimit: { max: 120, timeWindow: '1 minute' } } }, async (_req, reply) =>
+    reply.header('Content-Type', 'application/javascript; charset=utf-8').header('Cache-Control', 'public, max-age=300').header('Cross-Origin-Resource-Policy', 'cross-origin').send(VOICE_WIDGET_SCRIPT),
+  );
+
+  app.options('/voice-demo/*', async (_req, reply) => { cors(reply); return reply.status(204).send(); });
+
+  app.get('/voice-demo/catalog', { config: { rateLimit: { max: 60, timeWindow: '1 minute' } } }, async (_req, reply) => {
+    cors(reply);
+    return { products: DEMO_CATALOG };
+  });
 
   app.post('/voice-demo/turn', { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } }, async (req, reply) => {
+    cors(reply);
     const body = turnSchema.parse(req.body);
     const tenantId = await demoTenant(app);
     const messages: ChatMessage[] = [...body.history, { role: 'user', content: body.message }];
@@ -125,6 +148,22 @@ export async function voiceDemoRoutes(app: FastifyInstance): Promise<void> {
       return { reply: a.reply, actions: sanitizeActions(a.actions) };
     } catch (err) {
       if (err instanceof AiError) return reply.status(err.aiCode === 'ai_budget_exceeded' ? 429 : 503).send({ error: { code: err.aiCode, message: err.message } });
+      throw err;
+    }
+  });
+
+  // Real, higher-quality speech (Gemini TTS) — costs money per call, so it is rate-limited harder than the text turn.
+  app.post('/voice-demo/speak', { config: { rateLimit: { max: 15, timeWindow: '1 minute' } } }, async (req, reply) => {
+    cors(reply);
+    const { text } = speakSchema.parse(req.body);
+    try {
+      const { wav } = await synthesizeSpeech(app.config.tts, text);
+      return reply.header('Content-Type', 'audio/wav').header('Cache-Control', 'no-store').send(wav);
+    } catch (err) {
+      if (err instanceof TtsError) {
+        const status = err.code === 'tts_not_configured' ? 503 : err.code === 'tts_text_too_long' ? 413 : 502;
+        return reply.status(status).send({ error: { code: err.code, message: err.message } });
+      }
       throw err;
     }
   });

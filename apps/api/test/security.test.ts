@@ -20,7 +20,7 @@ const PUBLIC = new Set([
   'POST /api/v1/webhooks/channel/:key', 'GET /api/v1/webhooks/channel/:key', 'GET /api/v1/webhooks/meta', 'POST /api/v1/webhooks/meta',
   'GET /api/v1/widget/:key/config', 'POST /api/v1/widget/:key/session', 'POST /api/v1/widget/:key/messages', 'GET /api/v1/widget/:key/messages', 'GET /api/v1/widget/:key/files/:fileId',
   'GET /api/v1/widget.js', 'GET /widget.js', 'GET /api/v1/setup/restore', 'POST /api/v1/setup/restore',
-  'GET /api/v1/voice-demo/catalog', 'POST /api/v1/voice-demo/turn',
+  'GET /api/v1/voice-demo/catalog', 'POST /api/v1/voice-demo/turn', 'POST /api/v1/voice-demo/speak', 'GET /api/v1/voice-widget.js',
 ]);
 // Self-service routes any signed-in member may call (they only touch the caller's own data).
 // POST routes that only read/compute (nothing saved) or touch the caller's own profile / a shared unread counter (documented as low risk).

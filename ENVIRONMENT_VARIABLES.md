@@ -22,6 +22,12 @@ Read from the process environment or a `.env` file (nearest `.env` walking up fr
 | `AI_VOICE_MAX_BYTES` | no | 4000000 | Larger voice notes are not transcribed |
 | `OPENROUTER_MODELS` | no | – | Comma-separated allow-list for the model picker. |
 | `AI_MONTHLY_TOKEN_LIMIT` | no | 2,000,000 | Per-company default budget; a platform admin can override per company; 0 disables AI. |
+| `GEMINI_API_KEY` | for voice replies | – | Called directly (not via OpenRouter) for text-to-speech on `/voice-demo` and `/voice-widget.js`. Without it those still work by text/voice-in, just without a spoken reply. |
+| `GEMINI_BASE_URL` | no | https://generativelanguage.googleapis.com/v1beta | |
+| `AI_TTS_MODEL` | no | gemini-2.5-flash-preview-tts | |
+| `AI_TTS_VOICE` | no | Kore | Any Gemini prebuilt voice name. |
+| `AI_TTS_MAX_CHARS` | no | 600 | Longer replies are rejected rather than spoken. |
+| `AI_TTS_TIMEOUT_MS` | no | 20000 | |
 | `AI_TIMEOUT_MS` / `AI_MAX_RETRIES` / `AI_RETRY_BASE_MS` | no | 45000 / 3 / 400 | |
 | `CHANNEL_SECRET_KEY` | for channels | – | 32 random bytes, base64 (`openssl rand -base64 32`). Encrypts channel credentials (AES-256-GCM). **Changing or losing it makes saved credentials unreadable.** |
 | `TELEGRAM_API_BASE` | no | https://api.telegram.org | |

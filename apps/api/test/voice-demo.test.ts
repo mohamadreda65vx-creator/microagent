@@ -36,4 +36,22 @@ describe('Voice demo (public, no tenant)', () => {
     const res = await env.app.inject({ method: 'POST', url: '/api/v1/voice-demo/turn', payload: { history: [], message: '' } });
     assert.equal(res.statusCode, 400);
   });
+
+  it('answers with open CORS so the widget works when embedded on another site', async () => {
+    const res = await env.app.inject({ method: 'GET', url: '/api/v1/voice-demo/catalog', headers: { origin: 'https://a-customers-shop.example' } });
+    assert.equal(res.headers['access-control-allow-origin'], '*');
+  });
+
+  it('/speak fails safely (503) when no TTS key is configured, instead of crashing', async () => {
+    const res = await env.app.inject({ method: 'POST', url: '/api/v1/voice-demo/speak', payload: { text: 'أهلاً بيك' } });
+    assert.equal(res.statusCode, 503);
+    assert.equal(res.json().error.code, 'tts_not_configured');
+  });
+
+  it('serves the embeddable voice widget script', async () => {
+    const res = await env.app.inject({ method: 'GET', url: '/api/v1/voice-widget.js' });
+    assert.equal(res.statusCode, 200);
+    assert.ok(res.headers['content-type']!.includes('javascript'));
+    assert.ok(res.body.includes('voice-demo'));
+  });
 });

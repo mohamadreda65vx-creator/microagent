@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 
 /**
- * Public demo: a voice employee that controls this very page (no login, no tenant). Speech-to-text and
- * text-to-speech run in the browser itself (Web Speech API) — free — so the only server call per turn is one
- * short text completion at POST /api/v1/voice-demo/turn. See apps/api/src/modules/voice-demo/routes.ts.
+ * Public demo: a voice employee that controls this very page (no login, no tenant). Speech-to-text runs in the
+ * browser (Web Speech API, free). Speech OUT is real Gemini TTS from the server (POST /voice-demo/speak) — a much
+ * better voice than the browser's own. One tap starts a continuous conversation (listen → reply → speak → listen
+ * again); a tap at ANY point stops everything immediately, mid-sentence if need be.
+ * See apps/api/src/modules/voice-demo/routes.ts and apps/api/src/ai/tts.ts.
  */
 
 interface Product {
@@ -22,6 +24,8 @@ interface Action {
   params: Record<string, unknown>;
 }
 
+type Mode = 'idle' | 'listening' | 'thinking' | 'speaking' | 'unsupported';
+
 type SpeechRecognitionLike = {
   lang: string;
   interimResults: boolean;
@@ -30,43 +34,48 @@ type SpeechRecognitionLike = {
   onerror: ((e: any) => void) | null;
   onend: (() => void) | null;
   start: () => void;
-  stop: () => void;
+  abort: () => void;
 };
 
-function getRecognition(): SpeechRecognitionLike | null {
+function getRecognitionCtor(): (new () => SpeechRecognitionLike) | null {
   const w = window as any;
-  const Ctor = w.SpeechRecognition ?? w.webkitSpeechRecognition;
-  return Ctor ? (new Ctor() as SpeechRecognitionLike) : null;
-}
-
-function speak(text: string, lang: string, onEnd: () => void) {
-  if (!('speechSynthesis' in window) || !text) return onEnd();
-  const u = new SpeechSynthesisUtterance(text);
-  u.lang = lang;
-  u.onend = onEnd;
-  u.onerror = onEnd;
-  window.speechSynthesis.cancel();
-  window.speechSynthesis.speak(u);
+  return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null;
 }
 
 const looksArabic = (s: string) => /[\u0600-\u06FF]/.test(s);
+
+const MODE_LABEL: Record<Mode, string> = {
+  idle: 'اضغط وكلّمه',
+  listening: 'بسمعك… اضغط عشان توقف',
+  thinking: 'بيفكر…',
+  speaking: 'بيتكلم… اضغط عشان توقف',
+  unsupported: 'المتصفح ده مش بيدعم الصوت',
+};
 
 export default function VoiceDemo() {
   const [products, setProducts] = useState<Product[]>([]);
   const [openId, setOpenId] = useState<string | null>(null);
   const [selectedSize, setSelectedSize] = useState<string | null>(null);
-  const [visible, setVisible] = useState<Set<string> | null>(null); // null = show all
+  const [visible, setVisible] = useState<Set<string> | null>(null);
   const [cart, setCart] = useState<Array<{ id: string; size: string }>>([]);
   const [history, setHistory] = useState<Array<{ role: 'user' | 'assistant'; content: string }>>([]);
-  const [status, setStatus] = useState<'idle' | 'listening' | 'thinking' | 'speaking' | 'unsupported'>('idle');
+  const [mode, setMode] = useState<Mode>('idle');
   const [lastHeard, setLastHeard] = useState('');
   const [error, setError] = useState<string | null>(null);
-  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+
+  const activeRef = useRef(false); // whether the conversation session is still "on" (survives re-renders instantly)
+  const recRef = useRef<SpeechRecognitionLike | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const ctrlRef = useRef<AbortController | null>(null);
+  const historyRef = useRef(history);
+  historyRef.current = history;
+  const RecCtor = useMemo(() => getRecognitionCtor(), []);
 
   useEffect(() => {
-    fetch('/api/v1/voice-demo/catalog').then((r) => r.json()).then((j) => setProducts(j.products ?? [])).catch(() => setError('Could not load the catalog.'));
-    recognitionRef.current = getRecognition();
-    if (!recognitionRef.current) setStatus('unsupported');
+    fetch('/api/v1/voice-demo/catalog').then((r) => r.json()).then((j) => setProducts(j.products ?? [])).catch(() => setError('تعذّر تحميل الكتالوج.'));
+    if (!RecCtor) setMode('unsupported');
+    return () => stopAll();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const openProduct = useMemo(() => products.find((p) => p.id === openId) ?? null, [products, openId]);
@@ -96,76 +105,107 @@ export default function VoiceDemo() {
     }
   }
 
-  async function sendTurn(message: string) {
-    setStatus('thinking');
-    setError(null);
-    try {
-      const res = await fetch('/api/v1/voice-demo/turn', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ history: history.slice(-10), message }) });
-      const j = await res.json();
-      if (!res.ok) throw new Error(j?.error?.message ?? 'Request failed');
-      const reply: string = j.reply ?? '';
-      const actions: Action[] = Array.isArray(j.actions) ? j.actions : [];
-      setHistory((h) => [...h, { role: 'user', content: message }, { role: 'assistant', content: reply }]);
-      applyActions(actions);
-      setStatus('speaking');
-      speak(reply, looksArabic(reply) ? 'ar-EG' : 'en-US', () => setStatus('idle'));
-    } catch (e) {
-      setError((e as Error).message);
-      setStatus('idle');
-    }
+  function stopAll() {
+    activeRef.current = false;
+    try { recRef.current?.abort(); } catch { /* ignore */ }
+    try { audioRef.current?.pause(); } catch { /* ignore */ }
+    try { ctrlRef.current?.abort(); } catch { /* ignore */ }
+    recRef.current = null; audioRef.current = null; ctrlRef.current = null;
+    setMode('idle');
   }
 
-  function startListening() {
-    const rec = recognitionRef.current;
-    if (!rec) return;
+  function listenOnce() {
+    if (!activeRef.current || !RecCtor) return;
+    const rec = new RecCtor();
+    recRef.current = rec;
     rec.lang = 'ar-EG';
     rec.interimResults = false;
     rec.continuous = false;
     rec.onresult = (e: any) => {
       const text = e.results?.[0]?.[0]?.transcript ?? '';
       setLastHeard(text);
-      if (text.trim()) void sendTurn(text.trim());
-      else setStatus('idle');
+      if (text.trim()) void sendTurn(text.trim()); else listenOnce();
     };
-    rec.onerror = () => setStatus('idle');
-    rec.onend = () => setStatus((s) => (s === 'listening' ? 'idle' : s));
-    setStatus('listening');
-    setLastHeard('');
-    rec.start();
+    rec.onerror = () => stopAll();
+    setMode('listening');
+    try { rec.start(); } catch { stopAll(); }
   }
 
-  const micLabel = status === 'listening' ? 'بسمعك…' : status === 'thinking' ? 'بفكر…' : status === 'speaking' ? 'برد عليك…' : 'اضغط وتكلم';
+  async function sendTurn(message: string) {
+    if (!activeRef.current) return;
+    setMode('thinking');
+    setError(null);
+    const ctrl = new AbortController();
+    ctrlRef.current = ctrl;
+    try {
+      const res = await fetch('/api/v1/voice-demo/turn', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ history: historyRef.current.slice(-10), message }), signal: ctrl.signal });
+      const j = await res.json();
+      if (!res.ok) throw new Error(j?.error?.message ?? 'Request failed');
+      if (!activeRef.current) return;
+      const reply: string = j.reply ?? '';
+      const actions: Action[] = Array.isArray(j.actions) ? j.actions : [];
+      setHistory((h) => [...h, { role: 'user', content: message }, { role: 'assistant', content: reply }]);
+      applyActions(actions);
+      void speak(reply);
+    } catch (e) {
+      if ((e as Error).name === 'AbortError') return;
+      setError((e as Error).message);
+      stopAll();
+    }
+  }
+
+  async function speak(text: string) {
+    if (!activeRef.current) return;
+    if (!text) return listenOnce();
+    setMode('speaking');
+    try {
+      const res = await fetch('/api/v1/voice-demo/speak', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text }) });
+      if (!activeRef.current) return;
+      if (!res.ok) throw new Error('tts');
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const audio = new Audio(url);
+      audioRef.current = audio;
+      audio.onended = () => { URL.revokeObjectURL(url); if (activeRef.current) listenOnce(); };
+      audio.onerror = () => { URL.revokeObjectURL(url); if (activeRef.current) listenOnce(); };
+      await audio.play().catch(() => { if (activeRef.current) listenOnce(); });
+    } catch {
+      // The spoken voice failed (e.g. TTS not configured) — still let the conversation continue by voice input,
+      // the customer just won't hear this one reply aloud.
+      if (activeRef.current) listenOnce();
+    }
+  }
+
+  function toggle() {
+    if (!activeRef.current) { activeRef.current = true; setLastHeard(''); listenOnce(); } else { stopAll(); }
+  }
 
   return (
     <div dir="rtl" className="mx-auto max-w-3xl p-6 font-sans">
       <h1 className="mb-1 text-2xl font-bold">متجر تجريبي — موظف بيتكلم بالصوت</h1>
-      <p className="mb-5 text-sm text-neutral-500">اضغط على الميكروفون وقول له مثلًا: "عايز سويت شيرت أسود"، وهو هيسألك اللي محتاجه ويحرك الصفحة قدامك.</p>
+      <p className="mb-6 text-sm text-neutral-500">اضغط على الأرنوب وقول له مثلًا: "عايز سويت شيرت أسود". هو هيفضل يتكلم معاك لحد ما تضغط عليه تاني يوقف — حتى لو لسه بيتكلم.</p>
 
-      {status === 'unsupported' ? (
-        <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">المتصفح ده مش بيدعم التعرف على الصوت. جرب Chrome على الكمبيوتر أو الأندرويد.</p>
-      ) : (
-        <div className="mb-6 flex items-center gap-4">
-          <button
-            onClick={startListening}
-            disabled={status !== 'idle'}
-            className={`flex size-20 items-center justify-center rounded-full text-3xl text-white shadow-lg transition disabled:opacity-60 ${status === 'listening' ? 'animate-pulse bg-red-600' : 'bg-rose-700'}`}
-            aria-label="تكلم"
-          >
-            🎤
-          </button>
-          <div>
-            <p className="font-medium">{micLabel}</p>
-            {lastHeard ? <p className="text-sm text-neutral-500">سمعت: «{lastHeard}»</p> : null}
-            {error ? <p className="text-sm text-red-600">{error}</p> : null}
-          </div>
+      <div className="mb-6 flex items-center gap-4">
+        <button
+          onClick={toggle}
+          disabled={mode === 'unsupported'}
+          aria-label="تكلم مع الموظف"
+          className={`relative flex size-20 items-center justify-center rounded-full bg-white text-4xl shadow-lg transition active:scale-95 disabled:opacity-50 ${mode === 'listening' ? 'animate-pulse ring-4 ring-rose-400' : ''} ${mode === 'speaking' ? 'animate-bounce' : ''} ${mode === 'thinking' ? 'animate-spin' : ''}`}
+        >
+          🐰
+        </button>
+        <div>
+          <p className="font-medium">{MODE_LABEL[mode]}</p>
+          {lastHeard ? <p className="text-sm text-neutral-500">سمعت: «{lastHeard}»</p> : null}
+          {error ? <p className="text-sm text-red-600">{error}</p> : null}
         </div>
-      )}
+      </div>
 
       {history.length > 0 ? (
         <div className="mb-6 max-h-40 space-y-1 overflow-y-auto rounded-lg bg-neutral-50 p-3 text-sm">
           {history.slice(-6).map((m, i) => (
-            <p key={i} className={m.role === 'user' ? 'text-neutral-700' : 'font-medium text-rose-800'}>
-              {m.role === 'user' ? '🧑 ' : '🤖 '} {m.content}
+            <p key={i} className={m.role === 'user' ? 'text-neutral-700' : 'font-medium text-rose-800'} dir={looksArabic(m.content) ? 'rtl' : 'ltr'}>
+              {m.role === 'user' ? '🧑 ' : '🐰 '} {m.content}
             </p>
           ))}
         </div>
