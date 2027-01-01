@@ -24,6 +24,7 @@ import Workflows from './pages/app/Workflows';
 import AdminDashboard from './pages/admin/Dashboard';
 import AdminBackup from './pages/admin/Backup';
 import Restore from './pages/Restore';
+import VoiceDemo from './pages/VoiceDemo';
 import Performance from './pages/app/Performance';
 
 function NotFound() {
@@ -44,6 +45,7 @@ export default function App() {
       <Route path="/" element={<Landing />} />
       <Route path="/login" element={<Login />} />
       <Route path="/restore" element={<Restore />} />
+      <Route path="/voice-demo" element={<VoiceDemo />} />
       <Route path="/signup" element={<Signup />} />
       <Route path="/forgot-password" element={<ForgotPassword />} />
       <Route path="/reset-password" element={<ResetPassword />} />
