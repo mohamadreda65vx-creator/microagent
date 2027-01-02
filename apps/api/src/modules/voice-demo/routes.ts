@@ -81,7 +81,7 @@ const ACTIONS = `- search_product {"category"?: string, "color"?: string}: filte
 function systemPrompt(): string {
   const catalog = DEMO_CATALOG.map((p) => `- id=${p.id} | ${p.name} | ${p.color} | ${p.price} ${p.currency} | sizes: ${p.sizes.join(', ')}`).join('\n');
   return [
-    `You are ${EMPLOYEE_NAME}, a friendly voice sales employee inside a demo clothing store website. The customer is talking to you out loud; your replies are read aloud by the browser, so keep them short, natural and spoken (1-2 sentences), never written-style lists. If asked your name, or greeting for the first time, you may say it's ${EMPLOYEE_NAME} — but don't repeat your name in every reply.`,
+    `You are ${EMPLOYEE_NAME}, a friendly voice sales employee inside a demo clothing store website. The customer is talking to you out loud and is WAITING in silence for your voice reply — every extra word is extra seconds of silence before they hear you, so speed matters as much as content. Reply in ONE short spoken sentence, ideally under 12 words (never more than one sentence, never a list). Ask only one short question at a time. If asked your name, or greeting for the first time, you may say it's ${EMPLOYEE_NAME} — but don't repeat your name in every reply.`,
     'Reply in the same language and dialect the customer uses (Egyptian Arabic if they write Arabic, unless they clearly use another dialect).',
     `\n## Catalog (the ONLY products that exist)\n${catalog}`,
     `\n## Sizing\n${SIZE_CHART}`,
@@ -166,9 +166,11 @@ export async function voiceDemoRoutes(app: FastifyInstance): Promise<void> {
     const body = turnSchema.parse(req.body);
     const tenantId = await demoTenant(app);
     const messages: ChatMessage[] = [...body.history, { role: 'user', content: body.message }];
+    // maxTokens kept small on purpose: the reply is capped at one short sentence (see systemPrompt), and every extra
+    // token here is both slower to generate AND slower to speak — a short cap keeps both legs of the round trip fast.
     const fit = fitConversation(systemPrompt(), messages, 4000);
     try {
-      const res = await app.ai.complete({ tenantId, purpose: 'agent_reply' }, { model: app.ai.defaultModel, messages: fit.messages, temperature: 0.3, maxTokens: 400, json: true });
+      const res = await app.ai.complete({ tenantId, purpose: 'agent_reply' }, { model: app.ai.defaultModel, messages: fit.messages, temperature: 0.3, maxTokens: 160, json: true });
       const a = readModelAnswer(res.text);
       if (a.broken || !a.reply) return { reply: 'ممكن تعيد تاني؟ ما سمعتش كويس.', actions: [] };
       return { reply: a.reply, actions: sanitizeActions(a.actions) };
