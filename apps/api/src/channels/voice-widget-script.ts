@@ -13,9 +13,11 @@
  * a host site can listen for it and move its own page. Today that's a documented hook for later; the demo page at
  * /voice-demo applies the very same actions to itself directly, as a worked example.
  *
- * Audio-unlock: the single <audio> element is created and `.play()`-primed synchronously inside the button's own
- * click handler (a real user gesture) and reused for every reply afterwards, instead of a fresh `new Audio()` built
- * deep inside an async chain — the latter is what browsers' autoplay policy silently blocks.
+ * Audio-unlock: playback runs through the Web Audio API (AudioContext + AudioBufferSourceNode), not a plain
+ * <audio> element. One AudioContext is created and resumed synchronously inside the button's own click handler (a
+ * real user gesture) and reused for the whole session — every reply after that is scheduled on that already-running
+ * context, which sidesteps <audio>-autoplay heuristics entirely (the thing that made a plain <audio> element go
+ * silent) and gives the voice bar a real AnalyserNode for free.
  *
  * This stays plain CSS (no three.js/WebGL) on purpose: it ships to arbitrary third-party sites over one <script>
  * tag, so bundle size and zero dependencies matter more here than on the first-party /voice-demo page, which has
@@ -31,7 +33,7 @@ export const VOICE_WIDGET_SCRIPT = String.raw`(function () {
   var Rec = window.SpeechRecognition || window.webkitSpeechRecognition;
   var lang = (navigator.language || 'en-US').toLowerCase().indexOf('ar') === 0 ? 'ar-EG' : (navigator.language || 'en-US');
 
-  var state = { active: false, mode: 'idle', rec: null, audio: null, ctrl: null, history: [], analyser: null, raf: 0 };
+  var state = { active: false, mode: 'idle', rec: null, ctx: null, analyser: null, source: null, ctrl: null, history: [], raf: 0 };
 
   function el(tag, cls) { var n = document.createElement(tag); if (cls) n.className = cls; return n; }
 
@@ -64,9 +66,11 @@ export const VOICE_WIDGET_SCRIPT = String.raw`(function () {
     '@keyframes pulse{0%{transform:scale(1);opacity:.7}100%{transform:scale(1.6);opacity:0}}' +
     '@keyframes tilt{0%,100%{transform:rotate(0)}50%{transform:rotate(-4deg)}}' +
     '@keyframes blink{0%,92%,100%{transform:scaleY(1)}96%{transform:scaleY(.15)}}' +
-    '.label{font-size:11px;color:#fff;background:#2a0a16;padding:3px 9px;border-radius:10px;opacity:.92;max-width:170px;text-align:center}';
+    '.label{font-size:11px;color:#fff;background:#2a0a16;padding:3px 9px;border-radius:10px;opacity:.92;max-width:170px;text-align:center}' +
+    '.name{font-size:10px;font-weight:600;color:#5c1932;opacity:.85}';
+  var employeeName = lang.toLowerCase().indexOf('ar') === 0 ? '\u0633\u0647\u064a\u0631' : 'Soheir'; // سهير
   var wrap = el('div', 'wrap mode-idle');
-  var btn = el('button', 'btn'); btn.setAttribute('aria-label', 'Talk');
+  var btn = el('button', 'btn'); btn.setAttribute('aria-label', 'Talk to ' + employeeName);
   var ring = el('div', 'ring');
   var ears = el('div', 'ears'); ears.appendChild(el('span')); ears.appendChild(el('span'));
   var face = el('div', 'face');
@@ -75,7 +79,8 @@ export const VOICE_WIDGET_SCRIPT = String.raw`(function () {
   var bar = el('div', 'bar');
   btn.appendChild(ring); btn.appendChild(ears); btn.appendChild(face); btn.appendChild(bar);
   var label = el('div', 'label'); label.style.display = 'none';
-  wrap.appendChild(btn); wrap.appendChild(label);
+  var name = el('div', 'name'); name.textContent = employeeName;
+  wrap.appendChild(btn); wrap.appendChild(label); wrap.appendChild(name);
   root.appendChild(css); root.appendChild(wrap);
   document.body.appendChild(host);
 
@@ -104,9 +109,9 @@ export const VOICE_WIDGET_SCRIPT = String.raw`(function () {
   function stopAll() {
     state.active = false;
     try { state.rec && state.rec.abort(); } catch (e) {}
-    try { state.audio && state.audio.pause(); } catch (e) {}
+    try { state.source && state.source.stop(); } catch (e) {}
     try { state.ctrl && state.ctrl.abort(); } catch (e) {}
-    state.rec = null; state.ctrl = null;
+    state.rec = null; state.source = null; state.ctrl = null;
     setMode('idle');
   }
 
@@ -144,21 +149,24 @@ export const VOICE_WIDGET_SCRIPT = String.raw`(function () {
   function speak(text) {
     if (!state.active) return;
     if (!text) { listenOnce(); return; }
-    var audio = state.audio;
-    if (!audio) { listenOnce(); return; } // no unlocked element — shouldn't happen, the click handler always makes one
+    var ctx = state.ctx, analyser = state.analyser;
+    if (!ctx || !analyser) { listenOnce(); return; } // no audio graph — shouldn't happen, the click handler always makes one
     setMode('speaking');
     fetch(base + '/speak', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: text }) })
-      .then(function (r) { if (!r.ok) throw new Error('tts'); return r.blob(); })
-      .then(function (blob) {
+      .then(function (r) { if (!r.ok) throw new Error('tts'); return r.arrayBuffer(); })
+      .then(function (buf) {
         if (!state.active) return;
-        var url = URL.createObjectURL(blob);
-        var prevUrl = audio.dataset.blobUrl;
-        audio.src = url;
-        audio.dataset.blobUrl = url;
-        audio.onended = function () { URL.revokeObjectURL(url); if (state.active) listenOnce(); };
-        audio.onerror = function () { URL.revokeObjectURL(url); label.textContent = 'Could not play audio'; if (state.active) listenOnce(); };
-        if (prevUrl) URL.revokeObjectURL(prevUrl);
-        return audio.play();
+        var resumed = ctx.state === 'suspended' ? ctx.resume() : Promise.resolve();
+        return resumed.then(function () { return ctx.decodeAudioData(buf); });
+      })
+      .then(function (audioBuffer) {
+        if (!audioBuffer || !state.active) return;
+        var src = ctx.createBufferSource();
+        src.buffer = audioBuffer;
+        src.connect(analyser);
+        state.source = src;
+        src.onended = function () { if (state.source === src) state.source = null; if (state.active) listenOnce(); };
+        src.start();
       })
       .catch(function () {
         label.style.display = 'block'; label.textContent = 'Voice reply failed — listening again';
@@ -168,22 +176,22 @@ export const VOICE_WIDGET_SCRIPT = String.raw`(function () {
 
   btn.addEventListener('click', function () {
     if (state.active) { stopAll(); return; }
-    // Created + primed synchronously inside this real click so the browser treats it as user-unlocked, then reused
-    // for every reply for the rest of the session (a later new Audio() deep in an async chain gets silently blocked).
-    if (!state.audio) {
-      var a = new Audio('data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=');
-      state.audio = a;
-      a.play().catch(function () {});
+    // Created + resumed synchronously inside this real click so the browser treats it as user-unlocked, then reused
+    // for the rest of the session (a later new Audio()/AudioContext deep in an async chain can get silently blocked).
+    if (!state.ctx) {
       try {
         var Ctx = window.AudioContext || window.webkitAudioContext;
         var ctx = new Ctx();
-        var src = ctx.createMediaElementSource(a);
         var analyser = ctx.createAnalyser();
         analyser.fftSize = 256; analyser.smoothingTimeConstant = 0.6;
-        src.connect(analyser); analyser.connect(ctx.destination);
-        state.analyser = analyser;
-      } catch (e) { /* the voice bar just won't react to real amplitude; playback itself is unaffected */ }
+        analyser.connect(ctx.destination);
+        state.ctx = ctx; state.analyser = analyser;
+      } catch (e) {
+        label.style.display = 'block'; label.textContent = 'Voice reply not supported here';
+        return;
+      }
     }
+    state.ctx.resume();
     state.active = true;
     listenOnce();
   });

@@ -36,15 +36,41 @@ export interface DemoProduct {
   image: string;
 }
 
+// A deliberately large, varied catalog (not just 4 items) so the voice employee can be tested against real
+// search/filter variety — many categories, many colors, overlapping sizes — the way a real store would look.
 export const DEMO_CATALOG: DemoProduct[] = [
   { id: 'sw-black', name: 'Classic Sweatshirt — Black', category: 'sweatshirt', color: 'black', price: 650, currency: 'EGP', sizes: ['S', 'M', 'L', 'XL', 'XXL'], image: '🖤' },
   { id: 'sw-grey', name: 'Classic Sweatshirt — Grey', category: 'sweatshirt', color: 'grey', price: 650, currency: 'EGP', sizes: ['S', 'M', 'L', 'XL', 'XXL'], image: '🩶' },
+  { id: 'sw-navy', name: 'Classic Sweatshirt — Navy', category: 'sweatshirt', color: 'navy', price: 650, currency: 'EGP', sizes: ['S', 'M', 'L', 'XL'], image: '🔷' },
+  { id: 'sw-maroon', name: 'Classic Sweatshirt — Maroon', category: 'sweatshirt', color: 'maroon', price: 680, currency: 'EGP', sizes: ['M', 'L', 'XL', 'XXL'], image: '🟥' },
+  { id: 'sw-cream', name: 'Classic Sweatshirt — Cream', category: 'sweatshirt', color: 'cream', price: 650, currency: 'EGP', sizes: ['S', 'M', 'L'], image: '🤍' },
   { id: 'hd-navy', name: 'Zip Hoodie — Navy', category: 'hoodie', color: 'navy', price: 850, currency: 'EGP', sizes: ['M', 'L', 'XL', 'XXL'], image: '🔵' },
+  { id: 'hd-black', name: 'Zip Hoodie — Black', category: 'hoodie', color: 'black', price: 850, currency: 'EGP', sizes: ['S', 'M', 'L', 'XL', 'XXL'], image: '⬛' },
+  { id: 'hd-grey', name: 'Pullover Hoodie — Grey', category: 'hoodie', color: 'grey', price: 790, currency: 'EGP', sizes: ['S', 'M', 'L', 'XL'], image: '🩶' },
+  { id: 'hd-olive', name: 'Pullover Hoodie — Olive', category: 'hoodie', color: 'olive', price: 790, currency: 'EGP', sizes: ['M', 'L', 'XL'], image: '🟩' },
   { id: 'ts-white', name: 'Essential T-Shirt — White', category: 't-shirt', color: 'white', price: 350, currency: 'EGP', sizes: ['S', 'M', 'L', 'XL'], image: '⚪' },
+  { id: 'ts-black', name: 'Essential T-Shirt — Black', category: 't-shirt', color: 'black', price: 350, currency: 'EGP', sizes: ['S', 'M', 'L', 'XL', 'XXL'], image: '⚫' },
+  { id: 'ts-red', name: 'Essential T-Shirt — Red', category: 't-shirt', color: 'red', price: 350, currency: 'EGP', sizes: ['S', 'M', 'L'], image: '🔴' },
+  { id: 'ts-blue', name: 'Essential T-Shirt — Blue', category: 't-shirt', color: 'blue', price: 350, currency: 'EGP', sizes: ['M', 'L', 'XL'], image: '🔵' },
+  { id: 'ts-yellow', name: 'Essential T-Shirt — Yellow', category: 't-shirt', color: 'yellow', price: 360, currency: 'EGP', sizes: ['S', 'M', 'L'], image: '🟡' },
+  { id: 'jk-black', name: 'Bomber Jacket — Black', category: 'jacket', color: 'black', price: 1450, currency: 'EGP', sizes: ['M', 'L', 'XL'], image: '🧥' },
+  { id: 'jk-khaki', name: 'Bomber Jacket — Khaki', category: 'jacket', color: 'khaki', price: 1450, currency: 'EGP', sizes: ['S', 'M', 'L', 'XL'], image: '🟫' },
+  { id: 'jk-denim', name: 'Denim Jacket — Blue', category: 'jacket', color: 'blue', price: 1250, currency: 'EGP', sizes: ['M', 'L', 'XL', 'XXL'], image: '🔵' },
+  { id: 'jn-blue', name: 'Slim Jeans — Blue', category: 'jeans', color: 'blue', price: 980, currency: 'EGP', sizes: ['30', '32', '34', '36', '38'], image: '👖' },
+  { id: 'jn-black', name: 'Slim Jeans — Black', category: 'jeans', color: 'black', price: 980, currency: 'EGP', sizes: ['30', '32', '34', '36'], image: '⬛' },
+  { id: 'pn-beige', name: 'Chino Pants — Beige', category: 'pants', color: 'beige', price: 890, currency: 'EGP', sizes: ['30', '32', '34', '36'], image: '🟨' },
+  { id: 'pn-grey', name: 'Chino Pants — Grey', category: 'pants', color: 'grey', price: 890, currency: 'EGP', sizes: ['30', '32', '34', '36', '38'], image: '🩶' },
+  { id: 'cp-black', name: 'Cap — Black', category: 'cap', color: 'black', price: 280, currency: 'EGP', sizes: ['One Size'], image: '🧢' },
+  { id: 'cp-white', name: 'Cap — White', category: 'cap', color: 'white', price: 280, currency: 'EGP', sizes: ['One Size'], image: '🤍' },
+  { id: 'sh-white', name: 'Low-Top Sneakers — White', category: 'shoes', color: 'white', price: 1650, currency: 'EGP', sizes: ['40', '41', '42', '43', '44'], image: '👟' },
+  { id: 'sh-black', name: 'Low-Top Sneakers — Black', category: 'shoes', color: 'black', price: 1650, currency: 'EGP', sizes: ['40', '41', '42', '43', '44', '45'], image: '⚫' },
 ];
 
+/** The employee's name — she introduces herself with it and the UI shows it next to her. */
+export const EMPLOYEE_NAME = 'سهير';
+
 /** Simple weight → size rule, told to the model as a chart (not computed in code) so it reasons the way a sales employee would. */
-const SIZE_CHART = `Weight-to-size guide (approximate, adult): under 60kg -> S, 60-75kg -> M, 75-90kg -> L, 90-105kg -> XL, over 105kg -> XXL. Height can shift this by one size; ask if unsure.`;
+const SIZE_CHART = `Weight-to-size guide for clothing (sweatshirt/hoodie/t-shirt/jacket), approximate adult: under 60kg -> S, 60-75kg -> M, 75-90kg -> L, 90-105kg -> XL, over 105kg -> XXL. Height can shift this by one size; ask if unsure. Jeans/pants use waist-size numbers (30-38) — ask for waist size or usual pants size, not weight. Shoes use EU sizes (40-45) — ask for shoe size. Caps are one size.`;
 
 const ACTIONS = `- search_product {"category"?: string, "color"?: string}: filter/show matching products on screen.
 - show_product {"id": string}: open one product's detail view (use the exact id from the catalog).
@@ -55,7 +81,7 @@ const ACTIONS = `- search_product {"category"?: string, "color"?: string}: filte
 function systemPrompt(): string {
   const catalog = DEMO_CATALOG.map((p) => `- id=${p.id} | ${p.name} | ${p.color} | ${p.price} ${p.currency} | sizes: ${p.sizes.join(', ')}`).join('\n');
   return [
-    'You are a friendly voice sales employee inside a demo clothing store website. The customer is talking to you out loud; your replies are read aloud by the browser, so keep them short, natural and spoken (1-2 sentences), never written-style lists.',
+    `You are ${EMPLOYEE_NAME}, a friendly voice sales employee inside a demo clothing store website. The customer is talking to you out loud; your replies are read aloud by the browser, so keep them short, natural and spoken (1-2 sentences), never written-style lists. If asked your name, or greeting for the first time, you may say it's ${EMPLOYEE_NAME} — but don't repeat your name in every reply.`,
     'Reply in the same language and dialect the customer uses (Egyptian Arabic if they write Arabic, unless they clearly use another dialect).',
     `\n## Catalog (the ONLY products that exist)\n${catalog}`,
     `\n## Sizing\n${SIZE_CHART}`,

@@ -8,45 +8,31 @@ import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeom
  * rather than a stock mascot. Always animating — it breathes, blinks and sways its ears even at rest — and reacts
  * live to the conversation: perks up while listening, a slow tilt-and-think while the reply is generated, and a
  * glowing voice bar that pulses with the actual speech amplitude while the TTS audio plays.
+ *
+ * Framed as a tight head-and-ears close-up (not a full bust) so it reads correctly inside a small round bubble —
+ * the character peeking up from the bottom of the circle, transparent everywhere else. The host page controls the
+ * actual size/position/circular crop via CSS (round, overflow-hidden container); this component just renders into
+ * whatever box it's given.
  */
 
 export type VoiceAvatarMode = 'idle' | 'listening' | 'thinking' | 'speaking';
 
 export interface Props {
   mode: VoiceAvatarMode;
-  /** The <audio> element playing the TTS reply — analysed live to drive the voice bar. Pass the SAME element every render. */
-  audioEl: HTMLAudioElement | null;
+  /** AnalyserNode tapped off the live TTS playback graph — read every frame to drive the voice bar from real amplitude. */
+  analyser: AnalyserNode | null;
   className?: string;
 }
 
 const ACCENT = { idle: '#c9c4c8', listening: '#de9fb3', thinking: '#e4b75c', speaking: '#ff6f91' } as const;
 
-export default function VoiceAvatar3D({ mode, audioEl, className }: Props) {
+export default function VoiceAvatar3D({ mode, analyser, className }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
   const modeRef = useRef(mode);
   modeRef.current = mode;
+  const analyserRef = useRef(analyser);
+  analyserRef.current = analyser;
   const levelRef = useRef(0); // smoothed 0..1 speech amplitude, read by the render loop
-
-  // Tap the TTS audio element's output once (per element) to drive the voice bar from real amplitude.
-  useEffect(() => {
-    if (!audioEl) return;
-    const tagged = audioEl as HTMLAudioElement & { __voiceAnalyser?: AnalyserNode; __voiceCtx?: AudioContext };
-    if (tagged.__voiceAnalyser) return; // createMediaElementSource may only be called once per element
-    try {
-      const Ctx = window.AudioContext ?? (window as any).webkitAudioContext;
-      const ctx: AudioContext = new Ctx();
-      const src = ctx.createMediaElementSource(audioEl);
-      const analyser = ctx.createAnalyser();
-      analyser.fftSize = 256;
-      analyser.smoothingTimeConstant = 0.6;
-      src.connect(analyser);
-      analyser.connect(ctx.destination);
-      tagged.__voiceAnalyser = analyser;
-      tagged.__voiceCtx = ctx;
-    } catch {
-      // Analysis is a bonus (nicer voice bar); playback itself does not depend on it.
-    }
-  }, [audioEl]);
 
   useEffect(() => {
     const host = hostRef.current;
@@ -62,9 +48,11 @@ export default function VoiceAvatar3D({ mode, audioEl, className }: Props) {
     host.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(32, 1, 0.1, 30);
-    camera.position.set(0, 1.55, 4.1);
-    camera.lookAt(0, 1.35, 0);
+    // Tight close-up on head + ears (not the full bust) — this is what makes it read as "peeking up from the
+    // bottom of a small round bubble" rather than a figure floating in open space.
+    const camera = new THREE.PerspectiveCamera(36, 1, 0.1, 30);
+    camera.position.set(0, 1.9, 2.75);
+    camera.lookAt(0, 2.0, 0);
 
     scene.add(new THREE.HemisphereLight('#ffffff', '#e6cdd6', 1.3));
     const key = new THREE.DirectionalLight('#fff1ea', 2.4);
@@ -160,10 +148,10 @@ export default function VoiceAvatar3D({ mode, audioEl, className }: Props) {
     const draw = (dt: number) => {
       clock += dt;
       const m = modeRef.current;
-      const audio = (audioEl as (HTMLAudioElement & { __voiceAnalyser?: AnalyserNode }) | null)?.__voiceAnalyser;
+      const liveAnalyser = analyserRef.current;
       let amp = 0;
-      if (m === 'speaking' && audio) {
-        audio.getByteTimeDomainData(fft);
+      if (m === 'speaking' && liveAnalyser) {
+        liveAnalyser.getByteTimeDomainData(fft);
         let sum = 0;
         for (let i = 0; i < fft.length; i++) { const v = (fft[i]! - 128) / 128; sum += v * v; }
         amp = Math.min(1, Math.sqrt(sum / fft.length) * 4.2);

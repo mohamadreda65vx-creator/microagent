@@ -2,15 +2,16 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import VoiceAvatar3D, { type VoiceAvatarMode } from '../components/brand/VoiceAvatar3D';
 
 /**
- * Public demo: a voice employee that controls this very page (no login, no tenant). Speech-to-text runs in the
- * browser (Web Speech API, free). Speech OUT is real Gemini TTS from the server (POST /voice-demo/speak) — a much
- * better voice than the browser's own. One tap starts a continuous conversation (listen → reply → speak → listen
- * again); a tap at ANY point stops everything immediately, mid-sentence if need be.
+ * Public demo: a voice employee ("سهير" / Soheir) that controls this very page (no login, no tenant).
+ * Speech-to-text runs in the browser (Web Speech API, free). Speech OUT is real Gemini TTS from the server
+ * (POST /voice-demo/speak). One tap starts a continuous conversation (listen → reply → speak → listen again);
+ * a tap at ANY point stops everything immediately, mid-sentence if need be.
  *
- * Audio-autoplay note: browsers only allow `audio.play()` on an element that has been "unlocked" by a genuine user
- * gesture. We create ONE <audio> element inside the click handler that starts the session (toggle()) and reuse that
- * same element for every reply for the rest of the session — a fresh `new Audio()` created later, deep inside an
- * async chain, is not reliably treated as gesture-continuation and browsers can silently block it.
+ * Playback uses the Web Audio API (AudioContext + AudioBufferSourceNode), not a plain <audio> element. A single
+ * AudioContext is created and resumed synchronously inside the button's own click handler (a real user gesture)
+ * and reused for the whole session — every reply after that is scheduled on that already-running context, which
+ * sidesteps browsers' <audio>-autoplay heuristics entirely (the thing that made earlier attempts go silent) and
+ * gives us a real AnalyserNode for the avatar's voice bar for free.
  *
  * See apps/api/src/modules/voice-demo/routes.ts and apps/api/src/ai/tts.ts.
  */
@@ -49,14 +50,13 @@ function getRecognitionCtor(): (new () => SpeechRecognitionLike) | null {
   return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null;
 }
 
-// A ~0.1s silent WAV — used only to "unlock" the persistent <audio> element inside the user's click gesture.
-const SILENT_WAV = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=';
+const EMPLOYEE_NAME = 'سهير';
 
 const MODE_LABEL: Record<Mode, string> = {
-  idle: 'اضغط وكلّمه',
-  listening: 'بسمعك… اضغط عشان توقف',
-  thinking: 'بيفكر…',
-  speaking: 'بيتكلم… اضغط عشان توقف',
+  idle: `اضغط وكلّم ${EMPLOYEE_NAME}`,
+  listening: 'بتسمعك… اضغط عشان توقف',
+  thinking: 'بتفكر…',
+  speaking: 'بتتكلم… اضغط عشان توقف',
   unsupported: 'المتصفح ده مش بيدعم الصوت',
 };
 
@@ -67,13 +67,15 @@ export default function VoiceDemo() {
   const [visible, setVisible] = useState<Set<string> | null>(null);
   const [cart, setCart] = useState<Array<{ id: string; size: string }>>([]);
   const [mode, setMode] = useState<Mode>('idle');
-  const [reply, setReply] = useState(''); // the employee's own last spoken line — never the customer's
+  const [reply, setReply] = useState(''); // سهير's own last spoken line — never the customer's
   const [error, setError] = useState<string | null>(null);
-  const [audioEl, setAudioEl] = useState<HTMLAudioElement | null>(null);
+  const [analyser, setAnalyser] = useState<AnalyserNode | null>(null);
 
   const activeRef = useRef(false); // whether the conversation session is still "on" (survives re-renders instantly)
   const recRef = useRef<SpeechRecognitionLike | null>(null);
-  const audioRef = useRef<HTMLAudioElement | null>(null); // the single, gesture-unlocked <audio> element, reused every turn
+  const ctxRef = useRef<AudioContext | null>(null); // created + resumed inside the click gesture, reused all session
+  const analyserRef = useRef<AnalyserNode | null>(null);
+  const sourceRef = useRef<AudioBufferSourceNode | null>(null); // the currently-playing reply, if any
   const ctrlRef = useRef<AbortController | null>(null);
   const historyRef = useRef<Array<{ role: 'user' | 'assistant'; content: string }>>([]);
   const RecCtor = useMemo(() => getRecognitionCtor(), []);
@@ -115,9 +117,9 @@ export default function VoiceDemo() {
   function stopAll() {
     activeRef.current = false;
     try { recRef.current?.abort(); } catch { /* ignore */ }
-    try { audioRef.current?.pause(); } catch { /* ignore */ }
+    try { sourceRef.current?.stop(); } catch { /* ignore */ }
     try { ctrlRef.current?.abort(); } catch { /* ignore */ }
-    recRef.current = null; ctrlRef.current = null;
+    recRef.current = null; sourceRef.current = null; ctrlRef.current = null;
     setMode('idle');
   }
 
@@ -164,24 +166,27 @@ export default function VoiceDemo() {
   async function speak(text: string) {
     if (!activeRef.current) return;
     if (!text) return listenOnce();
-    const audio = audioRef.current;
-    if (!audio) return listenOnce(); // no unlocked element (shouldn't happen — toggle() always creates one)
+    const ctx = ctxRef.current;
+    const liveAnalyser = analyserRef.current;
+    if (!ctx || !liveAnalyser) return listenOnce(); // no audio graph (shouldn't happen — toggle() always makes one)
     setMode('speaking');
     try {
       const res = await fetch('/api/v1/voice-demo/speak', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text }) });
       if (!activeRef.current) return;
       if (!res.ok) throw new Error('الرد الصوتي مش شغال دلوقتي.');
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      const prevUrl = audio.dataset.blobUrl;
-      audio.src = url;
-      audio.dataset.blobUrl = url;
-      audio.onended = () => { URL.revokeObjectURL(url); if (activeRef.current) listenOnce(); };
-      audio.onerror = () => { URL.revokeObjectURL(url); setError('تعذّر تشغيل الصوت في المتصفح.'); if (activeRef.current) listenOnce(); };
-      if (prevUrl) URL.revokeObjectURL(prevUrl);
-      await audio.play();
+      const arrayBuffer = await res.arrayBuffer();
+      if (!activeRef.current) return;
+      if (ctx.state === 'suspended') await ctx.resume();
+      const audioBuffer = await ctx.decodeAudioData(arrayBuffer);
+      if (!activeRef.current) return;
+      const src = ctx.createBufferSource();
+      src.buffer = audioBuffer;
+      src.connect(liveAnalyser);
+      sourceRef.current = src;
+      src.onended = () => { if (sourceRef.current === src) sourceRef.current = null; if (activeRef.current) listenOnce(); };
+      src.start();
     } catch (e) {
-      // Surface this instead of silently retrying — a silent failure here is exactly what made v2 look broken.
+      // Surface this instead of silently retrying — a silent failure here is exactly what made earlier versions look broken.
       setError((e as Error).message || 'تعذّر تشغيل الصوت.');
       if (activeRef.current) listenOnce();
     }
@@ -189,14 +194,19 @@ export default function VoiceDemo() {
 
   function toggle() {
     if (activeRef.current) { stopAll(); return; }
-    // Must happen synchronously inside this click handler so the browser treats the element as user-unlocked.
-    let audio = audioRef.current;
-    if (!audio) {
-      audio = new Audio(SILENT_WAV);
-      audioRef.current = audio;
-      setAudioEl(audio);
+    // Must happen synchronously inside this click handler so the browser treats the audio graph as user-unlocked.
+    if (!ctxRef.current) {
+      const Ctx = window.AudioContext ?? (window as any).webkitAudioContext;
+      const ctx: AudioContext = new Ctx();
+      const liveAnalyser = ctx.createAnalyser();
+      liveAnalyser.fftSize = 256;
+      liveAnalyser.smoothingTimeConstant = 0.6;
+      liveAnalyser.connect(ctx.destination);
+      ctxRef.current = ctx;
+      analyserRef.current = liveAnalyser;
+      setAnalyser(liveAnalyser);
     }
-    audio.play().catch(() => { /* priming is best-effort; real playback still gets its own error handling */ });
+    void ctxRef.current.resume();
     activeRef.current = true;
     setReply('');
     setError(null);
@@ -206,73 +216,67 @@ export default function VoiceDemo() {
   const avatarMode: VoiceAvatarMode = mode === 'listening' ? 'listening' : mode === 'thinking' ? 'thinking' : mode === 'speaking' ? 'speaking' : 'idle';
 
   return (
-    <div dir="rtl" className="mx-auto max-w-6xl p-6 font-sans">
-      <h1 className="mb-1 text-2xl font-bold">متجر تجريبي — موظف بيتكلم بالصوت</h1>
-      <p className="mb-6 text-sm text-neutral-500">اضغط على الموظف وقول له مثلًا: "عايز سويت شيرت أسود". هو هيفضل يتكلم معاك لحد ما تضغط عليه تاني يوقف — حتى لو لسه بيتكلم.</p>
+    <div dir="rtl" className="mx-auto max-w-4xl p-6 pb-40 font-sans">
+      <h1 className="mb-1 text-2xl font-bold">متجر تجريبي — موظفة بتتكلم بالصوت</h1>
+      <p className="mb-6 text-sm text-neutral-500">
+        اضغط على {EMPLOYEE_NAME} في ركن الشاشة وقول لها مثلًا: "عايز سويت شيرت أسود" أو "عندك جزم رياضي؟". هتفضل تتكلم معاك لحد ما تضغط عليها تاني توقف — حتى لو لسه بتتكلم.
+      </p>
 
-      <div className="flex flex-col gap-8 lg:flex-row-reverse">
-        {/* Side panel: the 3D avatar. Always animating; only its own spoken reply is ever shown here. */}
-        <div className="shrink-0 lg:sticky lg:top-6 lg:self-start">
-          <button
-            onClick={toggle}
-            disabled={mode === 'unsupported'}
-            aria-label="تكلم مع الموظف"
-            className="block w-full overflow-hidden rounded-2xl border border-rose-100 bg-gradient-to-b from-rose-50 via-white to-rose-50 shadow-xl transition active:scale-[0.98] disabled:opacity-50 lg:w-72"
-          >
-            <div className="h-72 w-full lg:h-80">
-              <VoiceAvatar3D mode={avatarMode} audioEl={audioEl} className="h-full w-full" />
+      {openProduct ? (
+        <div className="mb-6 rounded-xl border border-rose-200 bg-rose-50 p-4">
+          <div className="flex items-center gap-3">
+            <span className="text-4xl">{openProduct.image}</span>
+            <div>
+              <p className="font-semibold">{openProduct.name}</p>
+              <p className="text-sm text-neutral-600">{openProduct.price} {openProduct.currency}</p>
             </div>
-            <div className="border-t border-rose-100 bg-white/70 px-4 py-3 text-center">
-              <p className="text-sm font-medium text-neutral-700">{MODE_LABEL[mode]}</p>
-            </div>
-          </button>
-          {reply ? (
-            <div className="mt-3 rounded-xl bg-rose-800 px-4 py-3 text-sm text-white shadow" dir="rtl">
-              {reply}
-            </div>
-          ) : null}
-          {error ? <p className="mt-2 text-sm text-red-600">{error}</p> : null}
-        </div>
-
-        {/* Main column: the store itself, which the employee controls live. */}
-        <div className="min-w-0 flex-1">
-          {openProduct ? (
-            <div className="mb-6 rounded-xl border border-rose-200 bg-rose-50 p-4">
-              <div className="flex items-center gap-3">
-                <span className="text-4xl">{openProduct.image}</span>
-                <div>
-                  <p className="font-semibold">{openProduct.name}</p>
-                  <p className="text-sm text-neutral-600">{openProduct.price} {openProduct.currency}</p>
-                </div>
-              </div>
-              <div className="mt-3 flex flex-wrap gap-2">
-                {openProduct.sizes.map((s) => (
-                  <span key={s} className={`rounded-full border px-3 py-1 text-sm ${selectedSize === s ? 'border-rose-700 bg-rose-700 text-white' : 'border-neutral-300'}`}>{s}</span>
-                ))}
-              </div>
-              {selectedSize ? <p className="mt-2 text-sm text-neutral-600">المقاس المختار: {selectedSize}</p> : null}
-            </div>
-          ) : null}
-
-          <div className="grid grid-cols-2 gap-4 sm:grid-cols-3">
-            {shown.map((p) => (
-              <button key={p.id} onClick={() => { setOpenId(p.id); setSelectedSize(null); }} className={`rounded-xl border p-3 text-center transition hover:shadow ${openId === p.id ? 'border-rose-700' : 'border-neutral-200'}`}>
-                <div className="text-4xl">{p.image}</div>
-                <p className="mt-2 text-sm font-medium">{p.name}</p>
-                <p className="text-xs text-neutral-500">{p.price} {p.currency}</p>
-              </button>
+          </div>
+          <div className="mt-3 flex flex-wrap gap-2">
+            {openProduct.sizes.map((s) => (
+              <span key={s} className={`rounded-full border px-3 py-1 text-sm ${selectedSize === s ? 'border-rose-700 bg-rose-700 text-white' : 'border-neutral-300'}`}>{s}</span>
             ))}
           </div>
-
-          <div className="mt-6 rounded-xl bg-neutral-900 p-4 text-white">
-            <p className="mb-1 text-sm font-medium">🛒 السلة ({cart.length})</p>
-            {cart.length === 0 ? <p className="text-sm text-neutral-400">لسه مفيش حاجة في السلة.</p> : (
-              <ul className="text-sm text-neutral-200">
-                {cart.map((c, i) => { const p = products.find((x) => x.id === c.id); return <li key={i}>{p?.name} — مقاس {c.size}</li>; })}
-              </ul>
-            )}
-          </div>
+          {selectedSize ? <p className="mt-2 text-sm text-neutral-600">المقاس المختار: {selectedSize}</p> : null}
         </div>
+      ) : null}
+
+      <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
+        {shown.map((p) => (
+          <button key={p.id} onClick={() => { setOpenId(p.id); setSelectedSize(null); }} className={`rounded-xl border p-3 text-center transition hover:shadow ${openId === p.id ? 'border-rose-700' : 'border-neutral-200'}`}>
+            <div className="text-4xl">{p.image}</div>
+            <p className="mt-2 text-sm font-medium">{p.name}</p>
+            <p className="text-xs text-neutral-500">{p.price} {p.currency}</p>
+          </button>
+        ))}
+      </div>
+
+      <div className="mt-6 rounded-xl bg-neutral-900 p-4 text-white">
+        <p className="mb-1 text-sm font-medium">🛒 السلة ({cart.length})</p>
+        {cart.length === 0 ? <p className="text-sm text-neutral-400">لسه مفيش حاجة في السلة.</p> : (
+          <ul className="text-sm text-neutral-200">
+            {cart.map((c, i) => { const p = products.find((x) => x.id === c.id); return <li key={i}>{p?.name} — مقاس {c.size}</li>; })}
+          </ul>
+        )}
+      </div>
+
+      {/* Floating corner widget: a small round bubble with سهير peeking up from the bottom, transparent outside it. */}
+      <div className="fixed bottom-5 right-5 z-50 flex flex-col items-end gap-2" dir="rtl">
+        {reply ? (
+          <div className="max-w-[220px] rounded-2xl rounded-br-sm bg-rose-800 px-3 py-2 text-xs leading-relaxed text-white shadow-lg">
+            {reply}
+          </div>
+        ) : null}
+        {error ? <div className="max-w-[220px] rounded-xl bg-red-600 px-3 py-1.5 text-xs text-white shadow">{error}</div> : null}
+        <p className="rounded-full bg-neutral-900/80 px-2.5 py-1 text-[11px] text-white shadow">{MODE_LABEL[mode]}</p>
+        <button
+          onClick={toggle}
+          disabled={mode === 'unsupported'}
+          aria-label={`تكلم مع ${EMPLOYEE_NAME}`}
+          className={`relative size-[88px] overflow-hidden rounded-full bg-gradient-to-b from-white via-rose-50 to-rose-100 shadow-[0_10px_30px_rgba(90,20,40,0.35)] transition active:scale-95 disabled:opacity-50 ${mode === 'listening' ? 'ring-4 ring-rose-300' : ''}`}
+        >
+          <VoiceAvatar3D mode={avatarMode} analyser={analyser} className="h-full w-full" />
+        </button>
+        <span className="text-[10px] font-medium text-neutral-500">{EMPLOYEE_NAME}</span>
       </div>
     </div>
   );
